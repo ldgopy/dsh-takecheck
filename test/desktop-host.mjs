@@ -157,7 +157,9 @@ async function verify() {
       assert.ok(await frame.locator("#player").evaluate((v) => !v.paused && v.readyState >= 2));
       if (process.env.TC_DEBUG_UI) await page.screenshot({ path: join(plugin, ".tmp", "host.png") });
       await frame.locator("#close").click();
-      assert.equal(await page.locator("dialog[open] iframe[title=TakeCheck]").count(), 0);
+      // The iframe requests dismissal via postMessage. Wait for the host's next event turn.
+      await page.locator("dialog[open] iframe[title=TakeCheck]").waitFor({ state: "detached", timeout: 5000 });
+      assert.equal(await page.locator("dialog[aria-label='AI 审片师']").isVisible(), false);
       console.log("PASS logged-in workbench · plugin action / real report / playback");
     } finally {
       await browser.close();
