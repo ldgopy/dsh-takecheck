@@ -1,0 +1,126 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseSrt, differences } from "../lib/dialogue.js";
+import { events } from "../lib/media.js";
+import { compare, demo, best, inspect } from "../lib/review.js";
+import { workbench } from "../lib/web.js";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+
+const cue = (text, start = 1, end = 3) => ({ text, start, end });
+const diff = (a, b, names) => differences(a, [cue(b)], "speech", names);
+test("Chinese sums, discounts, years and punctuation align", () => {
+  for (const [a, b] of [
+    ["售价9.9元。", "售价九块九！"],
+    ["保修2年", "保修两年"],
+    ["只要99元", "只要九十九元"],
+    ["１,２９９.５０元", "一千二百九十九点五元"],
+    ["下午3点", "下午三点"],
+    ["1998年", "一九九八年"],
+  ])
+    assert.deepEqual(diff(a, b), [], a);
+  assert.equal(diff("只要9.9元", "只要九十九元")[0].actual, "九十九元");
+  assert.deepEqual(diff("9.9 元", "九块九"), []);
+  assert.deepEqual(diff("-2度", "负二度"), []);
+  assert.equal(diff("负二度", "二度")[0].kind, "number");
+  assert.equal(diff("买一送一", "买一送二")[0].kind, "number");
+});
+test("high impact negatives, named entities and same-sound characters", () => {
+  assert.equal(diff("不要加糖", "要加糖")[0].kind, "negative");
+  assert.equal(diff("欢迎张伟", "欢迎张炜", ["张伟"])[0].kind, "keyword");
+  assert.equal(diff("我姓李", "我姓里")[0].kind, "homophone");
+  assert.equal(diff("现在立刻出发", "现在出发")[0].kind, "missing");
+  assert.equal(diff("现在出发", "现在立即出发")[0].kind, "extra");
+});
+test("subtitles tolerate BOM, line breaks and variable segmentation", () => {
+  const srt =
+    "\uFEFF1\r\n00:00:00,040 --> 00:00:02,260\r\n<i>欢迎</i>\r\n大家\r\n\r\n2\r\n00:00:03.100 --> 00:00:06.000\r\n来店里见";
+  const cues = parseSrt(srt);
+  assert.equal(cues[0].start, 0.04);
+  assert.equal(cues[1].end, 6);
+  assert.deepEqual(differences("欢迎大家，来店里见！", cues, "subtitles"), []);
+  const [issue] = differences("欢迎大家，来店里看", cues, "subtitles");
+  assert.equal(issue.start, 3.1);
+  assert.equal(issue.end, 6);
+  assert.equal(issue.source, "subtitles");
+  for (const s of ["", "bogus", "00:00:02,000 --> 00:00:01,000\n反向"]) assert.throws(() => parseSrt(s));
+});
+test("word offsets survive number normalization", () => {
+  const result = differences("共9.9元", [{ ...cue("共九十九元"), times: [1, 1.3, 1.7, 1.9, 2] }], "speech");
+  assert.equal(result[0].start, 1.3);
+  assert.equal(result[0].end, 3);
+  assert.throws(() => diff("a".repeat(4000), "a"), /3000/);
+});
+test("trailing freezes, silence and duplicate black intervals", () => {
+  const list = events(
+    "black_start:1 black_end:3 black_duration:2\nfreeze_start: 1\nfreeze_end: 3\nsilence_start: 4\nfreeze_start: 6",
+    { duration: 8, audio: true },
+  );
+  assert.deepEqual(
+    list.map((x) => [x.kind, x.end]),
+    [
+      ["black", 3],
+      ["silence", 8],
+      ["freeze", 8],
+    ],
+  );
+  assert.equal(events("", { duration: 8, audio: false })[0].kind, "noAudio");
+});
+test("real clip pair, traceable evidence and no ranking for incomparable checks", async () => {
+  const d = demo(),
+    signal = AbortSignal.timeout(40000);
+  const { takes, preferred } = await compare(d.clips, d.options, signal);
+  assert.equal(preferred, 1);
+  assert.deepEqual(
+    takes[0].issues.map((x) => x.kind),
+    ["number", "freeze", "silence", "black"],
+  );
+  assert.equal(takes[0].issues[0].source, "subtitles");
+  assert.equal(takes[0].issues[3].start, 7.25);
+  assert.deepEqual(
+    takes[1].issues.map((x) => x.kind),
+    ["silence"],
+  );
+  assert.equal(best([takes[1], takes[1]]), null);
+  assert.equal(best([takes[0], { ...takes[1], checks: ["video"] }]), null);
+  await assert.rejects(inspect({ file: d.clips[0].file }, d.options, signal), /SRT/);
+  await assert.rejects(inspect(d.clips[0], d.options, AbortSignal.abort()), /abort/i);
+});
+test("authenticated-only route, range playback, bad uploads and cleanup", async () => {
+  const { route, expose } = workbench();
+  assert.equal(route.auth, "required");
+  const server = createServer(route.handler);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + server.address().port + "/takecheck";
+  const temp = () =>
+    readdirSync(tmpdir())
+      .filter((n) => n.startsWith("takecheck-"))
+      .sort();
+  try {
+    assert.equal((await fetch(base + "/inspect", { method: "POST", body: "bad" })).status, 403);
+    assert.equal((await fetch(base + "/video/x")).status, 404);
+    assert.equal((await fetch(base + "/../package.json")).status, 404);
+    const initial = temp();
+    const response = await fetch(base + "/inspect", {
+      method: "POST",
+      headers: { "X-Takecheck": "1" },
+      body: JSON.stringify({ name: "video.mp4", options: {} }) + "\ninvalid",
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(temp(), initial);
+    const d = demo();
+    expose({ takes: [{ name: "clip.mp4" }] }, d.clips);
+    const latest = await (await fetch(base + "/latest")).json();
+    const url = new URL(latest.takes[0].url, base);
+    const range = await fetch(url, { headers: { range: "bytes=0-31" } });
+    assert.equal(range.status, 206);
+    assert.equal((await range.arrayBuffer()).byteLength, 32);
+    assert.equal((await fetch(url, { headers: { range: "bytes=9999999-" } })).status, 416);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

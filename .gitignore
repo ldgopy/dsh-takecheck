@@ -1,0 +1,11 @@
+node_modules/
+lib/
+dist/
+*.tgz
+.env
+.env.*
+.tmp/
+*.log
+*.onnx
+*.part
+.DS_Store

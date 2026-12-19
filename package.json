@@ -1,0 +1,81 @@
+{
+  "name": "dsh-takecheck",
+  "version": "0.1.0",
+  "description": "AI 审片师 · Review Chinese dialogue against a script, compare takes and replay black, frozen or silent sections in DeepSeek Harness.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ldgopy/dsh-takecheck.git"
+  },
+  "homepage": "https://github.com/ldgopy/dsh-takecheck#readme",
+  "bugs": {
+    "url": "https://github.com/ldgopy/dsh-takecheck/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "video",
+    "subtitles",
+    "speech-recognition",
+    "ffmpeg",
+    "quality-control"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": ">=24",
+    "dsh": ">=0.3.0-rc.3 <0.4.0"
+  },
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./ui/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "files": [
+    "lib/*.js",
+    "ui/",
+    "examples/",
+    "locale/",
+    "cordis.yml",
+    "license.txt",
+    "NOTICE.md",
+    "README.en.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:desktop": "npm run build && node test/desktop.mjs",
+    "test:ui": "npm run build && node test/ui.mjs",
+    "test:speech": "npm run build && node test/speech.mjs"
+  },
+  "dependencies": {
+    "pinyin-pro": "3.29.5",
+    "zod": "4.6.7"
+  },
+  "optionalDependencies": {
+    "@cherrystudio/ffmpeg-darwin-arm64": "8.1.3-2",
+    "@cherrystudio/ffmpeg-linux-x64": "8.1.3-2",
+    "@cherrystudio/ffmpeg-win32-x64": "8.1.3-2",
+    "sherpa-onnx-node": "2.0.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "playwright-core": "1.66.1",
+    "typescript": "5.9.3"
+  }
+}

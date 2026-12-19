@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>TakeCheck · AI 审片师</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./style.css" />
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="#62e3c2" />
+          <path
+            d="M7 13V8h5m8 0h5v5M7 19v5h5m8 0h5v-5M11 16l3.5 3.5L21 13"
+            fill="none"
+            stroke="#102724"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          /></svg
+        >TakeCheck
+      </div>
+      <span class="sub">AI 审片师</span>
+      <div class="spacer"></div>
+      <button id="demo" class="ghost">体验样片</button>
+      <button id="latest" class="ghost">最近审片</button>
+      <button id="import">＋ 导入视频</button>
+      <button id="export" class="main" disabled>↓ 导出清单</button>
+      <button id="close" class="ghost" aria-label="关闭工作台">✕</button>
+    </header>
+    <div id="notice" hidden role="status"></div>
+    <main>
+      <aside>
+        <div class="heading">视频版本 <span id="total" class="count"></span></div>
+        <div id="takes"></div>
+        <section class="script">
+          <div class="overline">核对原稿</div>
+          <p id="script">可导入口播原稿或同名 SRT 字幕。</p>
+        </section>
+        <div class="runtime"><span class="dot"></span><span id="engine">检查本地环境…</span></div>
+      </aside>
+      <article>
+        <div class="heading">
+          <strong id="title">审片工作台</strong><span id="badge"></span>
+          <div class="spacer"></div>
+          <small id="meta"></small>
+        </div>
+        <div id="screen">
+          <video id="player" playsinline preload="auto"></video>
+          <div id="empty">正在读取审片记录…</div>
+          <div id="subtitle" hidden></div>
+        </div>
+        <div class="transport">
+          <button id="play" class="ghost" aria-label="播放或暂停">▶</button>
+          <div class="mono"><span id="now">00:00.00</span><span id="duration"></span></div>
+          <input id="seek" type="range" aria-label="跳转时间" min="0" max="8" value="0" step="0.01" />
+          <button class="ghost" id="speed">1×</button>
+          <button class="ghost" id="full" aria-label="全屏">⛶</button>
+        </div>
+        <div class="timeline">
+          <div class="trackHead">
+            <b>问题时间轴</b>
+            <div class="spacer"></div>
+            <small>点击标记定位</small>
+          </div>
+          <div id="ruler"></div>
+          <div id="tracks"></div>
+        </div>
+        <div class="foot">
+          <span>空格　播放 / 暂停</span><span>← →　前后 2 秒</span>
+          <div class="spacer"></div>
+          <span>仅本地处理</span>
+        </div>
+      </article>
+      <section class="review">
+        <div class="heading">
+          复核清单 <span class="count" id="issuesTotal"></span>
+          <div class="spacer"></div>
+          <small id="done"></small>
+        </div>
+        <div class="filters">
+          <button class="selected" data-filter="all">全部</button><button data-filter="pending">待复核</button
+          ><button data-filter="confirmed">已确认</button><button data-filter="ignored">已忽略</button>
+        </div>
+        <div id="issues"></div>
+        <p id="scope"></p>
+      </section>
+    </main>
+    <dialog id="modal">
+      <form id="form">
+        <div class="heading">
+          新建审片
+          <div class="spacer"></div>
+          <button type="button" id="cancel" class="ghost">✕</button>
+        </div>
+        <label id="drop"
+          ><b>点击选择或拖入视频、字幕</b><span>每批最多 12 条，每条 10 分钟、512 MiB 以内</span
+          ><input id="files" type="file" accept="video/*,.mkv,.srt,.txt" multiple hidden
+        /></label>
+        <div id="selection"></div>
+        <label
+          >原稿 <small>仅填写台词，可选</small
+          ><textarea
+            rows="3"
+            id="copy"
+            maxlength="12000"
+            placeholder="粘贴原稿或一起拖入 UTF-8 TXT 文件"
+          ></textarea>
+        </label>
+        <label
+          >重点核对 <small>用逗号分隔</small><input id="names" placeholder="人名、品牌名、产品名称"
+        /></label>
+        <label class="checkbox"><input type="checkbox" id="asr" />识别实际音轨（普通话）</label>
+        <p id="info"></p>
+        <div class="row">
+          <small id="progress" role="status"></small>
+          <div class="spacer"></div>
+          <button class="main" type="submit" id="submit">开始审片</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="exports">
+      <div class="heading">
+        导出复核结果
+        <div class="spacer"></div>
+        <button id="dismiss" class="ghost">✕</button>
+      </div>
+      <p>补拍清单包含所有版本未忽略的问题，并区分已确认与待复核。JSON 包含原稿、转写和完整复核记录。</p>
+      <div class="row">
+        <button id="json">完整报告 · JSON</button><button id="notes" class="main">补拍清单 · Markdown</button>
+      </div>
+    </dialog>
+  </body>
+</html>

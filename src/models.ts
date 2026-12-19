@@ -1,0 +1,137 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream, statSync } from "node:fs";
+import { mkdir, rename, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, isAbsolute } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { Agent, get } from "node:https";
+import { execFileSync } from "node:child_process";
+import type { IncomingMessage } from "node:http";
+
+// Only model requests use this agent. Never change networking for other Harness plugins.
+function modelAgent() {
+  let HTTPS_PROXY = process.env.HTTPS_PROXY || process.env.https_proxy;
+  if (!HTTPS_PROXY && process.platform === "win32") {
+    try {
+      const read = (key: string) =>
+        execFileSync(
+          join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe"),
+          ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", "/v", key],
+          { encoding: "utf8", timeout: 2500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+        );
+      if (/REG_DWORD\s+0x1\s*$/i.test(read("ProxyEnable"))) {
+        const server = read("ProxyServer")
+          .match(/REG_SZ\s+([^\r\n]+)/i)?.[1]
+          .trim();
+        if (server && /^[a-z0-9.-]+:\d+$/i.test(server)) HTTPS_PROXY = "http://" + server;
+      }
+    } catch {
+      /* No static proxy configured. */
+    }
+  }
+  return new Agent({ proxyEnv: { HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY || process.env.no_proxy } });
+}
+async function request(url: URL, agent: Agent, signal: AbortSignal, remaining = 6): Promise<IncomingMessage> {
+  if (url.protocol !== "https:" || remaining === 0) throw Error("仅允许 HTTPS 模型下载，最多 5 次跳转");
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    const r = get(url, { agent, signal, headers: { "User-Agent": "dsh-takecheck" } }, resolve);
+    r.setTimeout(120000, () => r.destroy(Error("下载超时")));
+    r.on("error", reject);
+  });
+  const code = response.statusCode ?? 0;
+  if (code === 200) return response;
+  response.destroy();
+  if ([301, 302, 303, 307, 308].includes(code) && response.headers.location)
+    return request(new URL(response.headers.location, url), agent, signal, remaining - 1);
+  throw Error("下载失败 HTTP " + code);
+}
+
+export const home =
+  process.env.TAKECHECK_HOME || join(process.env.DSH_HOME || join(homedir(), ".dsh"), "takecheck");
+export const models = process.env.TAKECHECK_MODELS || join(home, "models");
+if (!isAbsolute(home) || !isAbsolute(models))
+  throw Error("TAKECHECK_HOME 和 TAKECHECK_MODELS 必须为绝对路径");
+const base =
+  "/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/355f4d4884d8afd08aef04b9007a8556d7b463b2/";
+const items = [
+  [
+    "senseVoice.onnx",
+    237115547,
+    "12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d",
+    "https://huggingface.co" + base + "model.int8.onnx",
+  ],
+  [
+    "tokens.txt",
+    315894,
+    "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+    "https://huggingface.co" + base + "tokens.txt",
+  ],
+  [
+    "voiceDetect.onnx",
+    643854,
+    "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+  ],
+] as const;
+export const modelBytes = items.reduce((n, x) => n + x[1], 0);
+export function present() {
+  return items.every(
+    ([file, size]) => statSync(join(models, file), { throwIfNoEntry: false })?.size === size,
+  );
+}
+const verified = new Map<string, string>();
+async function valid(file: string, size: number, sha: string) {
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (stat?.size !== size) return false;
+  const stamp = sha + "-" + stat.mtimeMs + "-" + stat.ctimeMs;
+  if (verified.get(file) === stamp) return true;
+  const h = createHash("sha256");
+  for await (const chunk of createReadStream(file)) h.update(chunk);
+  if (h.digest("hex") !== sha) return false;
+  if (!file.endsWith(".part")) verified.set(file, stamp);
+  return true;
+}
+export async function ensureModels(signal: AbortSignal, download = false, progress = (s: string) => {}) {
+  for (const [name, size, sha, url] of items) {
+    signal.throwIfAborted();
+    const dest = join(models, name);
+    if (await valid(dest, size, sha)) continue;
+    if (!download) throw Error("本地语音模型缺失或校验失败，请先调用 takecheckSetup 或改用字幕模式");
+    if (statSync(dest, { throwIfNoEntry: false })) throw Error("模型文件校验失败，请先移走损坏文件 " + dest);
+    await mkdir(models, { recursive: true });
+    const temp = join(models, randomUUID() + ".part");
+    const agent = modelAgent();
+    progress("下载并校验 " + name);
+    try {
+      const target = process.env.TAKECHECK_MODEL_BASE
+        ? new URL(name, process.env.TAKECHECK_MODEL_BASE.replace(/\/?$/, "/"))
+        : new URL(url);
+      if (target.protocol !== "https:") throw Error("模型下载地址必须使用 HTTPS");
+      const timeout = AbortSignal.any([signal, AbortSignal.timeout(900000)]);
+      const response = await request(target, agent, timeout);
+      let received = 0;
+      await pipeline(
+        response,
+        async function* (chunks) {
+          for await (const chunk of chunks) {
+            received += chunk.length;
+            if (received > size) throw Error("模型大小异常");
+            yield chunk;
+          }
+        },
+        createWriteStream(temp, { flags: "wx" }),
+        { signal: timeout },
+      );
+      if (!(await valid(temp, size, sha))) throw Error(name + " 下载内容校验失败");
+      await rename(temp, dest);
+    } catch (err) {
+      signal.throwIfAborted();
+      throw Error(
+        name + " 下载失败，可重试或配置 HTTPS_PROXY / TAKECHECK_MODEL_BASE。" + (err as Error).message,
+      );
+    } finally {
+      agent.destroy();
+      await unlink(temp).catch(() => {});
+    }
+  }
+}

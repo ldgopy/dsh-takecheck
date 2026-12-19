@@ -1,0 +1,194 @@
+import { createReadStream, createWriteStream, readFileSync, statSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { dirname, extname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { pipeline } from "node:stream/promises";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { compare, demo, diagnostics, inspect, options, filePattern, type Clip } from "./review.ts";
+
+type Report = Awaited<ReturnType<typeof compare>>;
+export type Route = {
+  kind: "prefix";
+  path: string;
+  auth: "required";
+  handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+};
+const upload = z.strictObject({
+  name: z.string().max(255).regex(filePattern),
+  srt: z.string().max(100000).optional(),
+  options,
+});
+const maxBytes = 512 * 1024 * 1024;
+const mime: Record<string, string> = {
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".flv": "video/x-flv",
+};
+const prefix = "/takecheck";
+function send(res: ServerResponse, status: number, value: unknown) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(value));
+}
+async function receive(req: IncomingMessage, signal: AbortSignal) {
+  const bytes = Number(req.headers["content-length"]);
+  if (!(bytes > 0 && bytes <= maxBytes + 512000)) throw Error("单个文件上限为 512 MiB");
+  const iterator = req.iterator({ destroyOnReturn: false });
+  let meta = Buffer.alloc(0);
+  while (true) {
+    const chunk = await iterator.next();
+    if (chunk.done) throw Error("缺少文件");
+    meta = Buffer.concat([meta, chunk.value]);
+    const split = meta.indexOf(10);
+    if (split > 512000 || (split < 0 && meta.length > 512000)) throw Error("原稿或字幕过长");
+    if (split < 0) continue;
+    const parsed = upload.parse(JSON.parse(meta.subarray(0, split).toString()));
+    const root = resolve(tmpdir()),
+      dir = await mkdtemp(join(root, "takecheck-"));
+    const file = join(dir, "video" + extname(parsed.name).toLowerCase());
+    try {
+      async function* stream() {
+        let size = 0;
+        for (let part = meta.subarray(split + 1); ; ) {
+          size += part.length;
+          if (size > maxBytes) throw Error("文件过大");
+          yield part;
+          const next = await iterator.next();
+          if (next.done) break;
+          part = next.value;
+        }
+      }
+      await pipeline(stream(), createWriteStream(file, { flags: "wx" }), { signal });
+      return await inspect({ file, srt: parsed.srt, label: parsed.name }, parsed.options, signal);
+    } finally {
+      if (dirname(dir) === root && dir.startsWith(join(root, "takecheck-")))
+        await rm(dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }
+}
+async function streamVideo(req: IncomingMessage, res: ServerResponse, file: string, size: number) {
+  const range = req.headers.range;
+  const match = range?.match(/^bytes=(\d+)-(\d*)$/);
+  const start = Number(match?.[1] ?? 0),
+    end = Math.min(size - 1, Number(match?.[2] || size - 1));
+  if ((range && !match) || start > end || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+    res.writeHead(416, { "Content-Range": "bytes */" + size }).end();
+    return;
+  }
+  res.writeHead(range ? 206 : 200, {
+    "Accept-Ranges": "bytes",
+    "Content-Type": mime[extname(file).toLowerCase()] || "application/octet-stream",
+    "Content-Length": end - start + 1,
+    ...(range ? { "Content-Range": "bytes " + start + "-" + end + "/" + size } : {}),
+  });
+  if (req.method === "HEAD") res.end();
+  else await pipeline(createReadStream(file, { start, end }), res);
+}
+
+export function workbench() {
+  // Playback is restricted to the last explicitly reviewed batch in this host session.
+  const videos = new Map<string, { file: string; size: number; mtimeMs: number; ino: number }>();
+  let latest: unknown,
+    demoReport: unknown,
+    busy = false;
+  function expose(report: Report, clips: Clip[], sample = false) {
+    if (!sample) for (const key of videos.keys()) if (!key.startsWith("demo-")) videos.delete(key);
+    const takes = report.takes.map((take, i) => {
+      const id = sample ? "demo-" + i : randomUUID();
+      const file = clips[i].file,
+        { size, mtimeMs, ino } = statSync(file);
+      videos.set(id, { file, size, mtimeMs, ino });
+      return { ...take, url: prefix + "/video/" + id };
+    });
+    const data = { ...report, takes };
+    if (sample) demoReport = data;
+    else latest = data;
+    return data;
+  }
+  const route: Route = {
+    kind: "prefix",
+    path: prefix,
+    auth: "required",
+    async handler(req, res) {
+      const path = req.url?.split("?")[0];
+      const ctl = new AbortController();
+      res.once("close", () => {
+        if (!res.writableEnded) ctl.abort();
+      });
+      const signal = ctl.signal;
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'",
+      );
+      try {
+        const site = req.headers["sec-fetch-site"];
+        if (site && site !== "same-origin" && site !== "none")
+          return send(res, 403, { error: "仅限同源请求" });
+        if (req.method === "GET" || req.method === "HEAD") {
+          const assets = new Map([
+            ["/takecheck/", "index.html"],
+            ["/takecheck/app.js", "app.js"],
+            ["/takecheck/style.css", "style.css"],
+          ]);
+          const asset = assets.get(path || "");
+          if (asset) {
+            const content = readFileSync(join(import.meta.dirname, "..", "ui", asset));
+            res
+              .writeHead(200, {
+                "Content-Type":
+                  (
+                    {
+                      "index.html": "text/html",
+                      "app.js": "text/javascript",
+                      "style.css": "text/css",
+                    } as Record<string, string>
+                  )[asset] + "; charset=utf-8",
+              })
+              .end(content);
+            return;
+          }
+          if (path === prefix + "/latest") return send(res, 200, latest ?? null);
+          if (path === prefix + "/status") return send(res, 200, await diagnostics(signal));
+          const ref =
+            path?.startsWith(prefix + "/video/") && videos.get(path.slice((prefix + "/video/").length));
+          if (ref) {
+            const stat = statSync(ref.file);
+            if (stat.size !== ref.size || stat.mtimeMs !== ref.mtimeMs || stat.ino !== ref.ino)
+              return send(res, 409, { error: "原文件已改变，请重新审片" });
+            return await streamVideo(req, res, ref.file, ref.size);
+          }
+        }
+        if (req.method === "POST" && (path === prefix + "/demo" || path === prefix + "/inspect")) {
+          if (req.headers["x-takecheck"] !== "1") return send(res, 403, { error: "缺少审片请求标识" });
+          if (busy) return send(res, 409, { error: "工作台正在检查其他素材，请稍后重试" });
+          busy = true;
+          try {
+            if (path === prefix + "/inspect") return send(res, 200, await receive(req, signal));
+            if (!demoReport) {
+              const d = demo();
+              expose(await compare(d.clips, d.options, signal), d.clips, true);
+            }
+            return send(res, 200, demoReport);
+          } finally {
+            busy = false;
+          }
+        }
+        send(res, 404, { error: "未找到报告或视频" });
+      } catch (err) {
+        if (res.headersSent || signal.aborted) {
+          res.destroy();
+          return;
+        }
+        send(res, 400, { error: err instanceof Error ? err.message.slice(-480) : "视频检查失败" });
+      }
+    },
+  };
+  return { route, expose };
+}
