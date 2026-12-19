@@ -14,6 +14,12 @@ Install and enable **`dsh-takecheck@latest`** in the Harness plugin manager. You
 
 > Use plugin_manager to install or update and enable the npm package dsh-takecheck@latest in this profile. Call takecheckStatus to check the version, then run takecheckDemo to compare both samples. Skip model downloads for now.
 
+If npm or a mirror still resolves to an older version, use this prebuilt 0.2.0 package URL in the same plugin manager. Installation and restart were tested in a fresh Desktop profile.
+
+```text
+https://github.com/ldgopy/dsh-takecheck/releases/download/v0.2.0/dsh-takecheck-0.2.0.tgz
+```
+
 Open **More → AI 审片师** or the plugin detail page. Choose **体验样片** (Try samples). Reload the client or restart Desktop if the action is missing. The prebuilt npm package needs no source checkout, Python or separate media API key. The features below require 0.2.0 or later.
 
 The subtitle in [Take A](examples/take-a.mp4) says 99 yuan. The picture freezes around 4.33 seconds and cuts to black at 7.25 seconds. [Take B](examples/take-b.mp4) says 9.9 yuan, matching the [script](examples/script.txt). Both clips end with a pause. The demo decodes both clips and compares their SRT files. To check actual speech as shown here, prepare the speech model, import the two MP4 files with the script only and enable **识别实际音轨**.
