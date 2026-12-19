@@ -21,7 +21,14 @@ function binary(name: "ffprobe" | "ffmpeg") {
 }
 export const ffmpeg = binary("ffmpeg"),
   ffprobe = binary("ffprobe");
-export function run(exe: string, args: string[], signal: AbortSignal, limit = 1024 * 1024, timeout = 180000) {
+export function run(
+  exe: string,
+  args: string[],
+  signal: AbortSignal,
+  limit = 1024 * 1024,
+  timeout = 180000,
+  stdin?: string,
+) {
   signal.throwIfAborted();
   return new Promise<{ data: Buffer; log: string }>((resolve, reject) => {
     const proc = spawn(exe, args, {
@@ -29,9 +36,11 @@ export function run(exe: string, args: string[], signal: AbortSignal, limit = 10
       signal,
       timeout,
       killSignal: "SIGKILL",
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       env: process.versions.electron ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" } : process.env,
     });
+    proc.stdin.on("error", () => {});
+    proc.stdin.end(stdin);
     const chunks: Buffer[] = [];
     let log = "",
       length = 0;
@@ -55,7 +64,7 @@ export function run(exe: string, args: string[], signal: AbortSignal, limit = 10
 }
 
 // The demuxer allowlist excludes manifests, playlists, pipes and remote sources.
-const input = (file: string) => [
+export const input = (file: string) => [
   "-protocol_whitelist",
   "file",
   "-format_whitelist",
@@ -70,7 +79,7 @@ export async function probe(file: string, signal: AbortSignal) {
       "-v",
       "error",
       "-show_entries",
-      "format=duration:stream=codec_type,width,height,duration,codec_name",
+      "format=duration:stream=codec_type,width,height,duration,codec_name:stream_side_data=rotation",
       "-of",
       "json",
       ...input(file),
@@ -90,10 +99,14 @@ export async function probe(file: string, signal: AbortSignal) {
     video.width * video.height > 17000000
   )
     throw Error("请选择 10 分钟以内、分辨率不超过 1700 万像素的有效视频");
+  // FFmpeg applies the display matrix before cropping and OCR.
+  const portraitSwap = video.side_data_list?.some(
+    (d: { rotation?: number }) => Math.abs(d.rotation ?? 0) % 180 === 90,
+  );
   return {
     duration: round(duration),
-    width: Number(video.width),
-    height: Number(video.height),
+    width: Number(portraitSwap ? video.height : video.width),
+    height: Number(portraitSwap ? video.width : video.height),
     codec: String(video.codec_name),
     audio,
   };

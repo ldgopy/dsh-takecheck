@@ -1,75 +1,87 @@
 # TakeCheck · AI 审片师
 
-[English](README.en.md) · [npm](https://www.npmjs.com/package/dsh-takecheck) · [试用样片](examples/) · [实现与测试](docs/implementation.md)
+[English](README.en.md) · [npm](https://www.npmjs.com/package/dsh-takecheck) · [样片](examples/) · [实现与测试](docs/implementation.md) · [反馈问题](https://github.com/ldgopy/dsh-takecheck/issues)
 
-**原稿写的是 9.9 元，视频里却说成了 99 元。点一下，直接复听那一秒。**
+**原稿写 9.9 元，成片字幕却写成九十九元。点一下时间码，确认该改字幕、补录声音，还是重拍商品镜头。**
 
-在 DeepSeek Harness 内对照原稿审查普通话口播或 SRT 字幕，同时检查黑屏、冻结和长静音。一次对比最多 12 个版本，确认或忽略疑点，导出补拍清单。视频可以来自手机、剪辑软件或任意生成工具。
+TakeCheck 是 DeepSeek Harness 的视频复核插件。它把口播、外挂字幕和画面文字分开核对，支持对比多个版本，还能把短剧成片中的问题定位到原镜头。选中要修的片段，即可生成补拍提示词。
 
-![Harness 内的 TakeCheck 工作台，A 版的实际语音在 2.25 秒附近读成九十九元](https://raw.githubusercontent.com/ldgopy/dsh-takecheck/main/docs/desktop.png)
+![测试片中，画面内字幕金额与原稿不符，第二镜商品区域也发生变化](https://raw.githubusercontent.com/ldgopy/dsh-takecheck/main/docs/vision.png)
 
-## 安装和试用
+## 一分钟试用
 
-在 DeepSeek Harness 的插件管理器安装并启用 **`dsh-takecheck@latest`**。也可以直接把下面这段发给 Harness。
+在 Harness 的插件管理器安装并启用 **`dsh-takecheck@latest`**。也可以直接把这句话发给 Harness。
 
-> 请用 plugin_manager 在当前配置安装并启用 npm 包 dsh-takecheck@latest。启用后先调用 takecheckStatus，再调用 takecheckDemo，告诉我两个版本的差别。暂时不要下载语音模型。
+> 请用 plugin_manager 在当前配置安装或更新并启用 npm 包 dsh-takecheck@latest。先调用 takecheckStatus 确认版本，再调用 takecheckDemo 比较两条样片，暂时不要下载模型。
 
-打开左侧「更多」里的「AI 审片师」，或从插件详情页打开。刚安装时若入口未出现，请重新加载客户端或完全退出后重启。点「体验样片」即可。插件使用 npm 预编译包，无需克隆仓库、编译、Python 或额外的媒体服务密钥。
+打开「更多 → AI 审片师」或插件详情页，点「体验样片」。如果没有看到入口，重新加载客户端或彻底退出后重启。使用 npm 预编译包，无需源码、Python 或额外的媒体服务密钥。下面的新功能要求 0.2.0 或更高版本。
 
-| 复核点 | [版本 A](examples/take-a.mp4) | [版本 B](examples/take-b.mp4) |
+[版本 A](examples/take-a.mp4) 的配套字幕为九十九元，约 4.33 秒出现定格，7.25 秒进入黑屏。[版本 B](examples/take-b.mp4) 的九块九与[原稿](examples/script.txt)一致。两条样片都有片尾停顿。体验样片会解码实际视频，使用 SRT 核对台词。想复现下图的实际发音检查，请先准备语音模型，只导入两个 MP4 和原稿，勾选「识别实际音轨」。
+
+![Desktop 中的实际音轨复听，A 版的金额在约 2.25 秒处](https://raw.githubusercontent.com/ldgopy/dsh-takecheck/main/docs/desktop.png)
+
+## 准备模型
+
+黑屏、定格、长静音、音轨缺失、SRT 比对、短剧时间线及本地补拍草稿均可直接使用。需要额外识别时，通过对话按组准备，完成后重新打开导入窗口。
+
+> 请调用 takecheckSetup，group 用 vision，下载并校验三组视觉模型。任务完成后用 takecheckStatus 检查哪些组已就绪。
+
+| group | 首次下载约 | 适用场景 |
+| --- | ---: | --- |
+| `ocr` | 6.0 MiB | PP-OCRv6 Tiny 读取烧录在画面里的字幕 |
+| `person` | 37.1 MiB | YuNet 和 SFace 比对同一角色的清晰单人镜头 |
+| `product` | 23.3 MiB | DINOv2 Small 比对固定区域里的商品外观 |
+| `vision` | 66.5 MiB | 上述三组 |
+| `speech`（默认） | 227 MiB | SenseVoice 和 Silero VAD 识别实际普通话音轨 |
+| `all` | 294 MiB | 全部四组 |
+
+模型在本机 CPU 上运行。只在明确调用准备工具时下载，使用前校验文件大小和 SHA-256。可配置 `HTTPS_PROXY` 或 `TAKECHECK_MODEL_BASE` 指向 HTTPS 镜像目录，Windows 也支持简单系统代理。可把[清单](src/models.ts)中对应版本的文件放入 `TAKECHECK_MODELS` 指定的绝对目录。模型默认保存在 `TAKECHECK_HOME/models`。
+
+## 实际审片
+
+点击「导入视频」，一起选中视频、同名 UTF-8 SRT 和一份纯台词 TXT，或直接粘贴台词。可单独填写重点人名或品牌。原稿和外挂字幕都可省略。
+
+| 复核目标 | 怎样设置 | 如何判断 |
 | --- | --- | --- |
-| 价格 | 九十九元，与原稿不符 | 九块九，与 9.9 元一致 |
-| 画面 | 约 4.33 秒起定格，7.25 秒起黑屏 | 未检出上述异常 |
-| 声音 | 约 6.37 秒起静音 | 同样有片尾静音，可人工忽略 |
+| 金额、姓名、漏字、否定词 | 对照台词检查 SRT 或识别实际音轨 | 先确认疑点来自哪一路。只有音轨能帮助判断口误 |
+| 画面字幕 | 勾选「画面字幕 OCR」。默认从画面高度 68% 开始，可调到 50%–90% | 可点击识别文字跳转。优先对照原稿，其次字幕文件或已识别的语音。没有参照时查看文字记录 |
+| 角色跳变 | 勾选「单人镜头比对」，填清晰正脸的参考秒数 | 跳过多人、侧向差异较大和看不清的画面。适合同一主角的连续镜头，多角色切换需人工判断 |
+| 商品换样 | 勾选「商品外观比对」，按左、上、宽、高输入区域百分比，默认 `15,15,70,70` | 选框尽量只含商品。包装、构图、背景、遮挡或光线变化都能影响相似度 |
 
-「体验样片」用 [原稿](examples/script.txt) 与配套 SRT 核对，时间定位到字幕段。它会真的解码两条视频。要复现上图的**实际发音**检查，请安装语音模型，再只选两个 MP4 和原稿，勾选「识别实际音轨」。本机识别到 A 版价格的起点约在 2.25 秒。
+每条视频独立取参考画面，留空时用首个可用帧。人物和商品同时启用时共用指定秒数。视觉检测每条最多抽 180 帧，通常间隔至少 0.6 秒。短暂文字可能漏检，画面内标牌可能混入字幕。分数仅用于找出需要回看的片段，不能证明身份、商品真伪或连续性完全正确。证据不足会显示原因。
 
-![无需语音模型的字幕复核界面](https://raw.githubusercontent.com/ldgopy/dsh-takecheck/main/docs/workbench.png)
+点击问题卡片、镜号、参考帧或时间轴复看。确认或忽略后可再点一次撤销。只有检查项相同、加权疑点最少的版本唯一时才标记「建议优先看」。重点项计 10，其余计 1。导出支持 Markdown 和 JSON，清单略去已忽略项。
 
-## 三种审片方式
+## 联动短剧与生成补拍提示词
 
-| 准备材料 | 能检查什么 |
+- **已有成片**　一起导入同一集的 `final.mp4`、`plan.json`、`export.json`，另可加 `captions.ass`。也可把成片目录的绝对路径交给 `takecheckDrama`。无需安装其他插件。
+- **已有计划号**　在同一配置启用 [dsh-short-drama](https://github.com/ldgopy/dsh-short-drama)，调用 `takecheckDrama` 并传 `planId` 和 `episode`。通过 `dramaStatus` 读取已导出集，按 24 fps 剪辑时间线映射镜号和原片秒数。不会修改短剧计划或提交生成任务。
+- **只处理确认项**　在工作台点「补拍提示词」。优先选已确认项，未确认任何问题时选待复核项，最多 12 项。草稿可以编辑、复制和导出。点「用 AI 生成」会把所选问题、时间、镜号和相关台词文字交给 Harness 默认模型，可能计费。不会发送音视频、参考帧或人脸向量。
+- **自动生成**　明确要求 `aiRetakes: true` 后，可在审片结束时按视频调用模型，每条视频取前 12 个疑点。模型失败时保留逐条本地草稿。请在实际补拍前复核原文和金额。
+
+> 用 takecheckDrama 检查我提供的计划第 1 集，开启 ocr 和 person。先给我镜号、时间和证据。确认后只对我选的问题用 AI 写补拍提示词，不调用视频生成。
+
+![对已确认的字幕和商品问题按镜头生成本地补拍草稿](https://raw.githubusercontent.com/ldgopy/dsh-takecheck/main/docs/retakes.png)
+
+## 对话工具
+
+| 工具 | 输入与结果 |
 | --- | --- |
-| 视频 | 黑屏、疑似定格、长静音、缺失音轨 |
-| 视频 + 原稿 + 同名 SRT | 对照字幕发现漏字、多字、金额、人名和否定词差异。无法据此判断实际发音 |
-| 视频 + 原稿 + 本地语音模型 | 对照实际普通话音轨，支持字级或语段定位。加入 SRT 后可以分别比较两种证据 |
+| `takecheckStatus` | 版本、FFmpeg、语音运行库、模型组文件与工作台状态，不触发下载 |
+| `takecheckDemo` | 比较内置两条广告和配套字幕 |
+| `takecheckSetup` | 按 `group` 后台下载并校验模型 |
+| `takecheckReview` | `files` 本机绝对路径数组或 `directory` 非递归目录。可传 `script` 或 `scriptFile`、`names`、`speech`、`autoSrt` 或按顺序传 `subtitles`。有稿无字幕且未启用 OCR 时默认识别音轨 |
+| `takecheckDrama` | 传 `directory` 或 `planId` 和 `episode`。可另开 `speech` |
+| `takecheckRetakes` | 取当前对话最近一次工具审片的 `take` 和 `indices`，都从 1 开始。默认返回本地草稿，`ai: true` 调用模型 |
 
-点击「导入视频」，可一起拖入 `.mp4`、同名 `.srt` 和一份 UTF-8 `.txt`。原稿只放台词，可粘贴到输入框。人名、品牌名可单独列在「重点核对」中。
+两种审片工具都支持 `ocr`、`ocrTop`、`person`、`product`、`referenceAt`、`productRegion` 和 `aiRetakes`。工具中的区域与字幕位置使用 0–1 的比例，时间单位为秒。例如 `{"ocr":true,"ocrTop":0.68,"product":true,"referenceAt":1.5,"productRegion":[0.15,0.15,0.7,0.7]}`。后台任务结束后查看「最近审片」或 JSON 报告。
 
-- 点击问题卡片或时间轴标记定位，点「复听」或「复看」从前约 1.25 秒开始播放。
-- 确认或忽略后，再点一次即可撤销。当前客户端会在本地存储中按报告特征保存选择。
-- 「导出清单」提供 Markdown 补拍清单和完整 JSON。补拍清单省略已忽略项，待复核项仍需人工判断。
-- 多版本只有在检查类型相同且最低加权疑点数唯一时才标记「建议优先看」。重点项权重为 10，其余为 1。它不衡量演技、画质或传播效果。
+## 范围与隐私
 
-## 本地语音识别
+- 面向本机 Harness Desktop 或 Web，实测 Windows x64 Desktop 0.3.0-rc.3。Node 24，保留 npm 可选依赖。Windows x64、Linux x64、macOS arm64 声明了 FFmpeg 和 FFprobe 平台包。也可设置 `TAKECHECK_FFMPEG`、`TAKECHECK_FFPROBE`。
+- 每批 1–12 条，每条最多 10 分钟，界面导入每条最多 512 MiB。原稿与识别文本比对各最多 3000 个有效字符。推荐 H.264 + AAC MP4。其他编码能否预览取决于客户端。
+- 工作台把所选文件交给**当前 Harness 主机**，处理完删除临时视频副本。预览使用浏览器本地文件，复核选择保存在客户端。使用有权处理的素材，尤其是人脸画面。
+- 对话工具直接读取指定文件，保留原片。在 `TAKECHECK_HOME/reports` 保存包含原稿、识别结果和时间码的 JSON。根目录默认为 `$DSH_HOME/takecheck` 或 `~/.dsh/takecheck`。人脸和商品特征向量仅在视觉子进程中使用。
+- 已认证的同一宿主客户端可读取最近一批对话审片报告和视频。请只在可信个人配置上使用，重启或切换批次前导出。工具摘要会进入对话，可能随对话发给你选择的模型。
 
-> 请调用 takecheckSetup 准备普通话审片模型，等任务结束后用 takecheckStatus 检查状态。
-
-首次约下载 227 MiB，在 CPU 上运行。模型就绪后重新打开「导入视频」即可。准备过程中会核对文件长度和 SHA-256。网络受限时可设置 `HTTPS_PROXY`，Windows 支持读取已启用的简单系统代理。也可将以下三个匹配版本的文件放入 `TAKECHECK_MODELS` 指定的绝对目录，或用 `TAKECHECK_MODEL_BASE` 指向按这些文件名提供下载的 HTTPS 目录。
-
-- `senseVoice.onnx` 和 `tokens.txt`，来自 [SenseVoice INT8](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/tree/355f4d4884d8afd08aef04b9007a8556d7b463b2)，模型原文件名为 `model.int8.onnx`。
-- `voiceDetect.onnx`，来自 [Silero VAD](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx)。
-- 具体文件大小、下载地址与校验值见 [模型清单](src/models.ts)。中断后重试会保留已完成文件，未完成的单文件重新下载。
-
-## 从对话发起
-
-> 核对我指定的文件夹中所有视频的原声，原稿用文件夹里的 script.txt，重点检查「林一」和「星野」。按版本列出时间点、原句与识别文本，等后台任务结束后把报告路径给我。
-
-| 工具 | 用途 |
-| --- | --- |
-| `takecheckStatus` | 检查版本、工具、模型文件和界面服务，不触发下载 |
-| `takecheckDemo` | 运行内置的两条样片及字幕 |
-| `takecheckSetup` | 后台下载并校验本地语音模型 |
-| `takecheckReview` | 读取明确指定的本机视频，后台处理后生成 JSON |
-
-`takecheckReview` 支持 `files` 绝对路径数组或 `directory` 非递归目录，二选一。可传 `script` 或 `scriptFile`、`names`、`speech`、`autoSrt` 或按顺序指定 `subtitles`。提供原稿且没有字幕时默认走语音识别。语音和字幕都存在且未提供原稿时，以字幕为参照核对语音。
-
-### 范围与隐私
-
-- 面向同一台电脑的 Harness Desktop / Web。实测 Windows x64 Desktop 0.3.0-rc.3。运行时为 Node 24，保留 npm 可选依赖。Windows x64、Linux x64、macOS arm64 声明了 FFmpeg 和 FFprobe 平台包。其他环境可设置 `TAKECHECK_FFMPEG`、`TAKECHECK_FFPROBE`。
-- 每批 1–12 条，每条最多 10 分钟，原稿与识别文本各最多 3000 个有效字符。界面导入每条不超过 512 MiB。推荐 H.264 + AAC MP4，其他编码能否预览取决于客户端。
-- 画面以每秒 12 帧采样，提示约 0.35 秒以上黑屏、1.25 秒以上定格和 1.5 秒以上低于 −45 dB 的静音。转场、静帧海报、停顿、背景音乐、口音和同音字都可能影响结果。暂不做画面内字幕 OCR、口型或人脸一致性判断。
-- 工作台把所选文件交给**当前 Harness 主机**，处理完删除临时视频副本。预览使用浏览器本地文件。对话工具直接读取本机文件，在 `TAKECHECK_HOME/reports` 保存包含原稿和转写的 JSON，默认根目录为 `$DSH_HOME/takecheck` 或 `~/.dsh/takecheck`。原片保持不变。
-- 工作台「最近审片」只指当前宿主进程最近一次对话审片。重启或替换批次前请导出。已认证的同一宿主客户端可读取最近批次报告和视频，请仅在可信的个人配置使用。工具返回的摘要会进入 Harness 对话，可能随对话发送给你选用的模型。审片引擎本身不调用云端媒体服务。
-
-[Apache-2.0](license.txt) · [第三方组件与样片](NOTICE.md)
+[Apache-2.0](license.txt) · [第三方组件和样片](NOTICE.md) · [社区目录条目](data/plugins/ldgopy__dsh-takecheck.yml)

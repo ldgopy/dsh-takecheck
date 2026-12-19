@@ -1,7 +1,7 @@
 {
   "name": "dsh-takecheck",
-  "version": "0.1.0",
-  "description": "AI 审片师 · Review Chinese dialogue against a script, compare takes and replay black, frozen or silent sections in DeepSeek Harness.",
+  "version": "0.2.0",
+  "description": "AI 审片师 · Compare Mandarin speech, burned-in subtitles, character and product continuity. Draft retake prompts and review Short Drama exports in DeepSeek Harness.",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -17,6 +17,9 @@
     "dsh-plugin",
     "video",
     "subtitles",
+    "ocr",
+    "short-drama",
+    "continuity",
     "speech-recognition",
     "ffmpeg",
     "quality-control"
@@ -52,19 +55,24 @@
     "cordis.yml",
     "license.txt",
     "NOTICE.md",
-    "README.en.md"
+    "README.en.md",
+    "lib/ort/",
+    "third-party/onnxruntime/"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/wasm.mjs",
     "typecheck": "tsc --noEmit",
     "prepack": "npm run build",
     "test": "npm run build && node --test test/*.test.mjs",
     "test:desktop": "npm run build && node test/desktop.mjs",
     "test:ui": "npm run build && node test/ui.mjs",
+    "test:vision": "npm run build && node test/vision.mjs",
     "test:speech": "npm run build && node test/speech.mjs"
   },
   "dependencies": {
     "pinyin-pro": "3.29.5",
+    "sharp": "0.35.6",
+    "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "optionalDependencies": {
@@ -76,6 +84,7 @@
   "devDependencies": {
     "@types/node": "24.19.5",
     "playwright-core": "1.66.1",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "onnxruntime-web": "1.25.1"
   }
 }

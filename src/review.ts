@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join, basename, extname } from "node:path";
+import { visualOptions, visualReview, resources, matchOCR, type Evidence } from "./vision.ts";
+import { readDrama, mapShot, type Sidecars } from "./drama.ts";
+import { draft } from "./retakes.ts";
 import { z } from "zod";
 import { differences, parseSrt, type Issue, type Segment } from "./dialogue.ts";
 import { probe, run, scan, ffmpeg, ffprobe } from "./media.ts";
@@ -11,12 +14,13 @@ export const version = JSON.parse(readFileSync(join(import.meta.dirname, "..", "
   .version as string;
 export const filePattern = /\.(mp4|m4v|mov|webm|mkv|avi|flv)$/i;
 export const options = z.strictObject({
+  ...visualOptions,
   script: z.string().trim().max(12000).optional(),
   names: z.array(z.string().trim().min(1).max(32)).max(32).optional(),
   speech: z.boolean().optional(),
 });
 export type Options = z.infer<typeof options>;
-export type Clip = { file: string; srt?: string; label?: string };
+export type Clip = { file: string; srt?: string; label?: string; drama?: Sidecars };
 export async function diagnostics(signal: AbortSignal) {
   async function available(exe: string, args: string[]) {
     try {
@@ -32,7 +36,14 @@ export async function diagnostics(signal: AbortSignal) {
     available(ffprobe, ["-version"]),
     available(process.execPath, [speech, "--check"]),
   ]);
-  return { version, mediaReady: video && probe, speechEngine: native, modelsPresent: present(), modelBytes };
+  return {
+    version,
+    mediaReady: video && probe,
+    speechEngine: native,
+    modelsPresent: present(),
+    groups: resources(),
+    modelBytes,
+  };
 }
 export function demo() {
   const text = (name: string) => readFileSync(join(example, name), "utf8").trim();
@@ -45,13 +56,15 @@ export function demo() {
   };
 }
 export async function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
-  const { file, srt } = clip,
-    script = opts.script?.trim();
+  const { file, srt } = clip;
   if (!filePattern.test(file)) throw Error("不支持的视频扩展名 " + extname(file));
-  const subs = srt !== undefined ? parseSrt(srt) : undefined;
-  const listen = opts.speech ?? (!!script && !subs);
-  if (script && !listen && !subs) throw Error("核对原稿需要同名 SRT 或本地语音识别");
   const info = await probe(file, signal);
+  const drama = clip.drama ? readDrama(clip.drama, info.duration) : undefined;
+  const script = opts.script?.trim() || drama?.script;
+  const subs = srt !== undefined ? parseSrt(srt) : drama?.captions.length ? drama.captions : undefined;
+  const listen = opts.speech ?? (!!script && !subs && !opts.ocr && !drama);
+  if (script && !listen && !subs && !opts.ocr && !drama)
+    throw Error("核对原稿需要同名 SRT、本地语音识别或 OCR");
   const issues: Issue[] = await scan(file, info, signal);
   const checks = ["video", "audio"];
   if (subs) {
@@ -80,9 +93,45 @@ export async function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
     else if (subs)
       issues.push(...differences(subs.map((c) => c.text).join(""), transcript, "speech", opts.names));
   }
+  if (drama) {
+    // A static episode card between two clips is an intentional pause.
+    for (let k = issues.length - 1; k >= 0; k--) {
+      const i = issues[k];
+      if (
+        ["freeze", "black", "silence"].includes(i.kind) &&
+        !drama.cuts.some((c) => Math.min(c.end, i.end) - Math.max(c.start, i.start) > 0.14)
+      )
+        issues.splice(k, 1);
+    }
+  }
+  let vision: Evidence | undefined;
+  if (opts.person || opts.product || opts.ocr) {
+    const visual = await visualReview(file, info, opts, signal);
+    vision = visual.vision;
+    issues.push(...visual.issues);
+    for (const key of ["ocr", "person", "product"] as const) if (opts[key]) checks.push(key);
+    if (drama) {
+      const n = vision.ocr.length;
+      vision.ocr = vision.ocr.filter((r) =>
+        drama.cuts.some((c) => r.start >= c.start - 0.04 && r.start < c.end),
+      );
+      if (n !== vision.ocr.length) vision.notices.push("已略过片头或非镜头区间的文字。");
+    }
+    if (opts.ocr)
+      issues.push(
+        ...matchOCR(
+          vision.ocr,
+          script || subs?.map((c) => c.text).join("") || transcript?.map((c) => c.text).join("") || "",
+          opts.names,
+          vision.notices,
+        ),
+      );
+  }
   for (const i of issues) {
     i.start = Math.min(i.start, info.duration);
     i.end = Math.max(i.start, Math.min(i.end, info.duration));
+    const shot = mapShot(i, drama);
+    i.retake = draft(i, shot);
   }
   issues.sort((a, b) => a.start - b.start);
   return {
@@ -90,6 +139,9 @@ export async function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
     ...info,
     checks,
     issues,
+    vision,
+    drama,
+    retakes: undefined as { mode: string; text: string; model?: string } | undefined,
     transcript: transcript?.map(({ start, end, text }) => ({ start, end, text })),
     subtitles: subs,
   };
@@ -114,5 +166,5 @@ export async function compare(
     progress("审片 " + (i + 1) + "/" + clips.length + " · " + basename(clip.file));
     takes.push(await inspect(clip, opts, signal));
   }
-  return { version, script: opts.script, takes, preferred: best(takes) };
+  return { version, script: opts.script || takes[0]?.drama?.script, takes, preferred: best(takes) };
 }

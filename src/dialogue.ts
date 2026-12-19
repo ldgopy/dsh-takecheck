@@ -1,7 +1,7 @@
 import { pinyin } from "pinyin-pro";
 
 export type Segment = { start: number; end: number; text: string; times?: number[] };
-export type Source = "speech" | "subtitles" | "video" | "audio";
+export type Source = "speech" | "subtitles" | "video" | "audio" | "ocr" | "person" | "product";
 export type Issue = {
   kind:
     | "number"
@@ -16,7 +16,15 @@ export type Issue = {
     | "silence"
     | "noAudio"
     | "noSpeech"
-    | "timing";
+    | "timing"
+    | "faceChange"
+    | "productChange"
+    | "unreadable";
+  score?: number;
+  referenceAt?: number;
+  shot?: string;
+  sourceAt?: number;
+  retake?: string;
   source: Source;
   start: number;
   end: number;
@@ -149,7 +157,7 @@ function tokenize(cues: Segment[], names: string[]) {
 export function differences(
   script: string,
   cues: Segment[],
-  source: "speech" | "subtitles",
+  source: "speech" | "subtitles" | "ocr",
   names: string[] = [],
 ): Issue[] {
   const keys = names

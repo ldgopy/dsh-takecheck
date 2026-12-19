@@ -14,7 +14,18 @@ const executablePath =
     "/usr/bin/google-chrome",
     "/usr/bin/chromium",
   ].find(existsSync);
-const server = createServer(workbench().route.handler);
+let requests = 0;
+const server = createServer(
+  workbench({
+    target: () => ({ provider: "fixture", model: "offline-test" }),
+    async *stream(body) {
+      requests++;
+      assert.match(body.messages[0].content[0].text, /9\.9/);
+      yield { type: "text-delta", text: "复听原声，保持价格 9.9 元。" };
+      yield { type: "finish", reason: "stop" };
+    },
+  }).route.handler,
+);
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 let browser;
@@ -75,9 +86,19 @@ try {
   }
   await page.waitForSelector(".diff");
   assert.match(await page.innerText("#badge"), /本地/);
+  await page.click("#prompts");
+  assert.equal(requests, 0);
+  assert.ok((await page.inputValue("#draft")).length > 0);
+  await page.click("#generate");
+  await page.waitForFunction(() => document.querySelector("#draft").value.includes("保持价格 9.9 元"));
+  await page.click("#exitWriter");
+  assert.equal(requests, 1);
+  await page.click("#export");
+  const [retakes] = await Promise.all([page.waitForEvent("download"), page.click("#notes")]);
+  assert.match(await readFile(await retakes.path(), "utf8"), /保持价格 9\.9 元/);
   assert.deepEqual(failures, []);
   console.log(
-    "PASS workbench · playback / seek / decisions / reload / Markdown + JSON / responsive layout / 2 imports",
+    "PASS workbench · playback / seek / decisions / reload / Markdown + JSON / responsive layout / 2 imports / retakes with mock stream",
   );
 } finally {
   await browser?.close();

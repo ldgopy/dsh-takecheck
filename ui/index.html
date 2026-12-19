@@ -28,6 +28,7 @@
       <button id="demo" class="ghost">体验样片</button>
       <button id="latest" class="ghost">最近审片</button>
       <button id="import">＋ 导入视频</button>
+      <button id="prompts" disabled>补拍提示词</button>
       <button id="export" class="main" disabled>↓ 导出清单</button>
       <button id="close" class="ghost" aria-label="关闭工作台">✕</button>
     </header>
@@ -40,6 +41,7 @@
           <div class="overline">核对原稿</div>
           <p id="script">可导入口播原稿或同名 SRT 字幕。</p>
         </section>
+        <section id="signals" hidden></section>
         <div class="runtime"><span class="dot"></span><span id="engine">检查本地环境…</span></div>
       </aside>
       <article>
@@ -72,7 +74,7 @@
         <div class="foot">
           <span>空格　播放 / 暂停</span><span>← →　前后 2 秒</span>
           <div class="spacer"></div>
-          <span>仅本地处理</span>
+          <span>本机审片</span>
         </div>
       </article>
       <section class="review">
@@ -97,8 +99,8 @@
           <button type="button" id="cancel" class="ghost">✕</button>
         </div>
         <label id="drop"
-          ><b>点击选择或拖入视频、字幕</b><span>每批最多 12 条，每条 10 分钟、512 MiB 以内</span
-          ><input id="files" type="file" accept="video/*,.mkv,.srt,.txt" multiple hidden
+          ><b>拖入视频、字幕或短剧导出文件</b><span>每批最多 12 条，每条 10 分钟、512 MiB 以内</span
+          ><input id="files" type="file" accept="video/*,.mkv,.srt,.txt,.json,.ass" multiple hidden
         /></label>
         <div id="selection"></div>
         <label
@@ -113,7 +115,33 @@
         <label
           >重点核对 <small>用逗号分隔</small><input id="names" placeholder="人名、品牌名、产品名称"
         /></label>
-        <label class="checkbox"><input type="checkbox" id="asr" />识别实际音轨（普通话）</label>
+        <div id="options">
+          <label class="checkbox"><input type="checkbox" id="asr" />普通话识别</label>
+          <label class="checkbox"><input type="checkbox" id="ocr" disabled />画面字幕 OCR</label>
+          <label class="checkbox"><input type="checkbox" id="person" disabled />单人镜头比对</label>
+          <label class="checkbox"><input type="checkbox" id="product" disabled />商品外观比对</label>
+        </div>
+        <label id="ocrlimit" hidden
+          >字幕上边界 <small>距画面顶部 50%–90%</small
+          ><input id="ocrTop" type="number" value="68" min="50" max="90" /> %</label
+        >
+        <div id="references" hidden>
+          <label
+            >参考秒数 <small>留空时用首个可用画面</small
+            ><input id="referenceAt" type="number" min="0" max="600" step="0.01" placeholder="例如 1.5"
+          /></label>
+          <label id="area" hidden
+            >商品区域 <small>左、上、宽、高，占画面的百分比</small><input id="region" value="15, 15, 70, 70"
+          /></label>
+          <small>同一主角或同一商品的连续展示效果最好。视角、转场和遮挡会影响结果。</small>
+        </div>
+        <details>
+          <summary>如何导入短剧成片</summary>
+          <p>
+            一起选中同一集的 final.mp4、plan.json、export.json，另可加
+            captions.ass。将按成片时间定位到镜号与原片时间。
+          </p>
+        </details>
         <p id="info"></p>
         <div class="row">
           <small id="progress" role="status"></small>
@@ -121,6 +149,21 @@
           <button class="main" type="submit" id="submit">开始审片</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="writer">
+      <div class="heading">
+        补拍提示词
+        <div class="spacer"></div>
+        <button class="ghost" id="exitWriter">✕</button>
+      </div>
+      <div id="promptScope"></div>
+      <textarea id="draft" rows="10" aria-label="补拍提示词"></textarea>
+      <p id="privacy"></p>
+      <div class="row">
+        <button id="generate">用 AI 生成</button>
+        <div class="spacer"></div>
+        <button class="main" id="copyDraft">复制提示词</button>
+      </div>
     </dialog>
     <dialog id="exports">
       <div class="heading">

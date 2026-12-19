@@ -73,9 +73,55 @@ const items = [
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
   ],
 ] as const;
+export const groups = {
+  speech: items,
+  ocr: [
+    [
+      "tinyDetect.onnx",
+      1780590,
+      "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8",
+      "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/2ba1506c0380b8f0b03dd142459aac66d4421f6c/inference.onnx",
+    ],
+    [
+      "tinyRead.onnx",
+      4462639,
+      "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6",
+      "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/2612ab37152ae0a677521bae4e1e3d4fb4cf7c30/inference.onnx",
+    ],
+    [
+      "tinyRead.yml",
+      55571,
+      "66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1",
+      "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/2612ab37152ae0a677521bae4e1e3d4fb4cf7c30/inference.yml",
+    ],
+  ],
+  person: [
+    [
+      "faceDetect.onnx",
+      232589,
+      "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+    ],
+    [
+      "faceMatch.onnx",
+      38696353,
+      "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+      "https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx",
+    ],
+  ],
+  product: [
+    [
+      "dinoSmall.onnx",
+      24446700,
+      "c179f8f7f592449c4c1bca4cd124a7538021428c5ffb89afde9503935b197efb",
+      "https://huggingface.co/onnx-community/dinov2-small/resolve/8b1f705a3a7f6f062f6bdd21986c1583d3ef105d/onnx/model_quantized.onnx",
+    ],
+  ],
+} as const;
+export type Group = keyof typeof groups;
 export const modelBytes = items.reduce((n, x) => n + x[1], 0);
-export function present() {
-  return items.every(
+export function present(group: Group = "speech") {
+  return groups[group].every(
     ([file, size]) => statSync(join(models, file), { throwIfNoEntry: false })?.size === size,
   );
 }
@@ -91,12 +137,17 @@ async function valid(file: string, size: number, sha: string) {
   if (!file.endsWith(".part")) verified.set(file, stamp);
   return true;
 }
-export async function ensureModels(signal: AbortSignal, download = false, progress = (s: string) => {}) {
-  for (const [name, size, sha, url] of items) {
+export async function ensureModels(
+  signal: AbortSignal,
+  download = false,
+  progress = (s: string) => {},
+  group: Group = "speech",
+) {
+  for (const [name, size, sha, url] of groups[group]) {
     signal.throwIfAborted();
     const dest = join(models, name);
     if (await valid(dest, size, sha)) continue;
-    if (!download) throw Error("本地语音模型缺失或校验失败，请先调用 takecheckSetup 或改用字幕模式");
+    if (!download) throw Error("请先调用 takecheckSetup 安装并校验 " + group + " 模型");
     if (statSync(dest, { throwIfNoEntry: false })) throw Error("模型文件校验失败，请先移走损坏文件 " + dest);
     await mkdir(models, { recursive: true });
     const temp = join(models, randomUUID() + ".part");

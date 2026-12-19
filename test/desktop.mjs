@@ -25,6 +25,7 @@ try {
     ...process.env,
     TC_TEST_PKG: pkg,
     DSH_HOME: join(root, "Harness"),
+    DRAMA_HOME: join(root, "Short Drama"),
     TAKECHECK_HOME: join(root, "审片 数据"),
     ELECTRON_RUN_AS_NODE: "1",
     DSH_TELEMETRY_DISABLED: "1",

@@ -15,8 +15,19 @@ const titles = {
   noAudio: "没有音轨",
   noSpeech: "未识别到人声",
   timing: "字幕超出片尾",
+  faceChange: "角色外观待核对",
+  productChange: "商品区域有变化",
+  unreadable: "可用证据不足",
 };
-const sources = { speech: "语音", subtitles: "字幕", video: "画面", audio: "音轨" };
+const sources = {
+  ocr: "画面字",
+  person: "人物",
+  product: "商品",
+  speech: "语音",
+  subtitles: "字幕",
+  video: "画面",
+  audio: "音轨",
+};
 const states = { confirmed: "已确认", ignored: "已忽略", pending: "待复核" };
 const hints = {
   black: "核对转场和片尾是否符合预期。",
@@ -25,6 +36,9 @@ const hints = {
   noAudio: "确认成片是否需要配音。",
   noSpeech: "请复听声道、方言和背景噪声。",
   timing: "检查最后一条字幕的结束时间。",
+  faceChange: "比对同一角色及拍摄角度。",
+  productChange: "确认包装、颜色及构图。",
+  unreadable: "检查参考帧与可见区域。",
 };
 let report,
   current = 0,
@@ -87,7 +101,7 @@ async function load(data, isDemo = false) {
   } catch {}
   for (const t of report?.takes || []) if (t.url.startsWith("blob:")) URL.revokeObjectURL(t.url);
   report = data;
-  $("script").textContent = data.script || "未提供原稿";
+  $("script").textContent = data.script || data.takes[0]?.drama?.script || "未提供原稿";
   $("total").textContent = data.takes.length;
   $("export").disabled = false;
   $("badge").textContent = isDemo ? "体验样片" : "本地视频";
@@ -127,11 +141,14 @@ function select(i) {
   $("meta").textContent = t.width + " × " + t.height + "   ·   " + t.codec.toUpperCase();
   $("seek").max = t.duration;
   $("duration").textContent = stamp(t.duration);
-  $("scope").textContent = t.checks.includes("speech")
-    ? "语音识别可能有误。点击时间点复听原声，确认后再补拍。"
-    : t.checks.includes("subtitles")
-      ? "当前核对原稿与 SRT，未识别实际发音。请复听原声确认。"
-      : "仅检查画面和音轨。未核对台词。";
+  showEvidence(t);
+  $("scope").textContent = t.vision
+    ? "抽帧识别有遗漏可能。相似度只供复核，低分也可能来自遮挡或镜头切换。"
+    : t.checks.includes("speech")
+      ? "语音识别可能有误。点击时间点复听原声，确认后再补拍。"
+      : t.checks.includes("subtitles")
+        ? "当前核对原稿与字幕，未识别实际发音。请复听原声确认。"
+        : "仅检查画面和音轨。未核对台词。";
   [...$("takes").children].forEach((e, j) => e.classList.toggle("active", i === j));
   $("issues").scrollTop = 0;
   draw();
@@ -166,6 +183,7 @@ function draw() {
   const t = take(),
     issues = t.issues;
   $("issuesTotal").textContent = issues.length;
+  $("prompts").disabled = !issues.some((_, j) => status(j) !== "ignored");
   $("done").textContent =
     issues.filter((_, j) => status(j) !== "pending").length + " / " + issues.length + " 已复核";
   $("issues").replaceChildren();
@@ -176,8 +194,8 @@ function draw() {
     ...[0, 1, 2, 3, 4].map((i) => node("span", stamp((t.duration * i) / 4).slice(0, 5))),
   );
   for (const [label, group] of [
-    ["对白", ["speech", "subtitles"]],
-    ["画面", ["video"]],
+    ["对白", ["speech", "subtitles", "ocr"]],
+    ["画面", ["video", "person", "product"]],
     ["音轨", ["audio"]],
   ]) {
     const row = node("div", undefined, "track"),
@@ -185,7 +203,7 @@ function draw() {
     row.append(node("span", label), rail);
     $("tracks").append(row);
     issues.forEach((x, j) => {
-      if (!group.includes(x.source)) return;
+      if (!group.includes(x.source) || x.kind === "unreadable") return;
       const el = action("", () => jump(j), "marker " + x.priority + (j === active ? " sel" : ""));
       el.title = titles[x.kind] + " " + stamp(x.start);
       el.setAttribute("aria-label", el.title);
@@ -220,8 +238,21 @@ function draw() {
       a.title = "原稿上下文 · " + x.context;
     } else a.append(node("span", (x.end - x.start).toFixed(2) + " 秒 · " + hints[x.kind], "detail"));
     card.append(a);
+    if (x.shot) card.append(node("small", x.shot + " · 原片 " + stamp(x.sourceAt), "detail"));
+    if (x.score != null) {
+      const ref = action(
+        "相似度 " + x.score.toFixed(2) + " · 查看参考帧 " + stamp(x.referenceAt),
+        () => seekTo(x.referenceAt),
+        "ref",
+      );
+      card.append(ref);
+    }
     const ops = node("div", undefined, "actions");
-    ops.append(action(x.source === "video" ? "▶ 复看" : "▶ 复听", () => jump(j, true)));
+    ops.append(
+      action(["video", "person", "product", "ocr"].includes(x.source) ? "▶ 复看" : "▶ 复听", () =>
+        jump(j, true),
+      ),
+    );
     for (const [key, name] of [
       ["confirmed", "确认"],
       ["ignored", "忽略"],
@@ -366,6 +397,39 @@ $("form").onsubmit = async (e) => {
   controller = new AbortController();
   $("submit").disabled = true;
   try {
+    const sidecar = (name) => files.find((f) => f.name.toLowerCase() === name);
+    let drama;
+    if (sidecar("plan.json") || sidecar("export.json") || sidecar("captions.ass")) {
+      if (
+        !sidecar("plan.json") ||
+        !sidecar("export.json") ||
+        clips.length !== 1 ||
+        clips[0].name.toLowerCase() !== "final.mp4"
+      )
+        throw Error("短剧请一起选中同一集的 final.mp4、plan.json 和 export.json");
+      if (files.some((f) => /\.(json|ass)$/i.test(f.name) && f.size > 300000))
+        throw Error("短剧描述文件超过 300 KB");
+      drama = {
+        plan: await sidecar("plan.json").text(),
+        timeline: await sidecar("export.json").text(),
+        captions: await sidecar("captions.ass")?.text(),
+      };
+    }
+    const ocr = $("ocr").checked,
+      person = $("person").checked,
+      product = $("product").checked;
+    const referenceAt =
+      (person || product) && $("referenceAt").value !== "" ? Number($("referenceAt").value) : undefined;
+    const productRegion = product
+      ? $("region")
+          .value.split(/[,，]/)
+          .map((v) => Number(v.trim()) / 100)
+      : undefined;
+    if (
+      product &&
+      (productRegion.length !== 4 || !productRegion.every((v) => Number.isFinite(v) && v >= 0 && v <= 1))
+    )
+      throw Error("请输入 4 个 0 至 100 的区域百分比");
     if (clips.length < 1 || clips.length > 12) throw Error("请选择 1–12 条视频");
     for (const [i, file] of clips.entries()) {
       if (file.size > 512 * 1024 * 1024) throw Error(file.name + " 超过 512 MiB");
@@ -373,11 +437,22 @@ $("form").onsubmit = async (e) => {
         (x) => x.name.toLowerCase() === file.name.replace(/\.[^.]+$/, ".srt").toLowerCase(),
       );
       if (side?.size > 100000) throw Error("字幕超过 100 KB");
-      if (script && !side && !speech) throw Error("请添加与视频同名的 SRT 或勾选识别实际音轨");
+      if (script && !side && !speech && !ocr && !drama) throw Error("请添加同名 SRT、识别实际音轨或开启 OCR");
       const meta = {
         name: file.name,
         srt: side ? await side.text() : undefined,
-        options: { script, names, speech },
+        options: {
+          script,
+          names,
+          speech,
+          ocr,
+          ocrTop: ocr ? Number($("ocrTop").value) / 100 : undefined,
+          person,
+          product,
+          referenceAt,
+          productRegion,
+        },
+        drama,
       };
       $("progress").textContent = "正在检查 " + (i + 1) + " / " + clips.length + " · " + file.name;
       const body = new Blob([JSON.stringify(meta) + "\n", file]);
@@ -393,7 +468,7 @@ $("form").onsubmit = async (e) => {
         ? scores.indexOf(min)
         : null;
     serial++;
-    await load({ takes, script, preferred });
+    await load({ takes, script: script || takes[0]?.drama?.script, preferred });
     $("modal").close();
   } catch (err) {
     for (const t of takes) URL.revokeObjectURL(t.url);
@@ -411,7 +486,7 @@ function download(json) {
     String(s)
       .replace(/[\r\n]/g, " ")
       .replace(/[\\\x60*_[\]<>#]/g, "\\$&");
-  const takes = report.takes.map(({ url, fingerprint, ...t }, i) => {
+  const takes = report.takes.map(({ url, fingerprint, reviewId, ...t }, i) => {
     lines.push("", "## " + safe(t.name), "");
     const issues = t.issues.map((x, j) => ({ ...x, decision: status(j, i) }));
     for (const x of issues.filter((x) => x.decision !== "ignored")) {
@@ -431,6 +506,11 @@ function download(json) {
             : " · " + safe(x.expected || "（无）") + " → " + safe(x.actual || "（无）")),
       );
     }
+    for (const x of issues.filter((x) => x.decision !== "ignored" && x.retake))
+      lines.push("", "  " + safe(x.retake));
+    const selected = promptSelection(t, i);
+    const prompts = t.promptKey === selected.join(",") ? t.promptText : automaticPrompts(t, selected);
+    if (prompts) lines.push("", "### 补拍提示词", "", ...prompts.split("\n").map(safe));
     if (issues.every((x) => x.decision === "ignored")) lines.push("暂无待处理项。");
     return { ...t, issues };
   });
@@ -456,13 +536,165 @@ function refresh() {
         : ready
           ? "本地语音模型已安装"
           : "音画与字幕检查就绪";
+      for (const key of ["ocr", "person", "product"]) {
+        $(key).disabled = !s.groups?.[key]?.present;
+        if ($(key).disabled) $(key).checked = false;
+      }
+      updateReference();
       $("asr").disabled = !ready;
       if (!ready) $("asr").checked = false;
       $("info").textContent =
         (ready ? "" : "请在对话中调用 takecheckSetup 安装语音模型（约 227 MiB）。") +
-        "未勾选时可用同名 SRT 核对原稿。文件送至当前 Harness 主机，检查后移除临时副本。";
+        (["ocr", "person", "product"].some((k) => $(k).disabled)
+          ? "视觉模型可在对话中通过 takecheckSetup 选择 vision 安装。"
+          : "") +
+        "文件仅交给当前 Harness 主机，审片后移除临时副本。";
     })
     .catch((e) => notify(e.message));
 }
 $("asr").disabled = true;
 refresh();
+function updateReference() {
+  $("ocrlimit").hidden = !$("ocr").checked;
+  $("references").hidden = !$("person").checked && !$("product").checked;
+  $("area").hidden = !$("product").checked;
+}
+$("ocr").onchange = $("person").onchange = $("product").onchange = updateReference;
+function seekTo(at) {
+  stopAt = 0;
+  player.pause();
+  player.currentTime = at;
+  tick();
+}
+function showEvidence(t) {
+  const box = $("signals");
+  box.replaceChildren();
+  box.hidden = !t.vision && !t.drama;
+  if (t.drama) {
+    const cuts = t.drama.cuts,
+      nav = node("div", undefined, "minutes");
+    box.append(node("div", "短剧镜头 · " + cuts.length + " 段", "overline"), nav);
+    for (const c of cuts) {
+      const b = action(c.shot + " " + stamp(c.start), () => seekTo(c.start));
+      b.title = "原片 " + stamp(c.sourceStart) + "  " + c.dialogue.join(" ");
+      nav.append(b);
+    }
+  }
+  const v = t.vision;
+  if (!v) return;
+  box.append(node("div", "视觉抽检 · " + v.samples + " 帧", "overline"));
+  for (const k of ["person", "product"]) {
+    const c = v[k];
+    if (!c) continue;
+    box.append(node("p", sources[k] + " · 已比对 " + c.compared + " 帧，跳过 " + c.skipped + " 帧"));
+    if (c.referenceAt != null)
+      box.append(action("回看" + sources[k] + "参考 " + stamp(c.referenceAt), () => seekTo(c.referenceAt)));
+  }
+  if (v.ocr.length) {
+    const details = node("details");
+    details.open = true;
+    details.append(node("summary", "画面文字 · " + v.ocr.length + " 段"));
+    for (const c of v.ocr) {
+      const b = action(stamp(c.start) + "  " + c.text, () => seekTo(c.start));
+      b.title = "识别置信分 " + c.confidence.toFixed(2);
+      details.append(b);
+    }
+    box.append(details);
+  }
+  for (const message of v.notices) box.append(node("p", message));
+}
+function automaticPrompts(t, indices) {
+  if (
+    t.retakes?.mode === "ai" &&
+    indices.length === Math.min(t.issues.length, 12) &&
+    indices.every((n, i) => n === i + 1)
+  )
+    return t.retakes.text;
+}
+function promptSelection(t, i = current) {
+  const selected = t.issues.map((_, j) => ({ index: j + 1, state: status(j, i) }));
+  const confirmed = selected.filter((v) => v.state === "confirmed");
+  return (confirmed.length ? confirmed : selected.filter((v) => v.state === "pending"))
+    .slice(0, 12)
+    .map((v) => v.index);
+}
+let pendingWriter;
+$("prompts").onclick = async () => {
+  player.pause();
+  const t = take(),
+    indices = promptSelection(t);
+  if (!indices.length) return;
+  const same = t.promptKey === indices.join(",");
+  const automatic = automaticPrompts(t, indices);
+  $("draft").value = same
+    ? t.promptText
+    : automatic
+      ? automatic
+      : indices.map((i) => i + ". " + t.issues[i - 1].retake).join("\n\n");
+  $("promptScope").textContent =
+    t.name +
+    " · " +
+    (status(indices[0] - 1) === "confirmed" ? "已确认" : "待复核") +
+    " " +
+    indices.length +
+    " 项 · " +
+    (same || automatic ? "已保存提示词" : "本地草稿") +
+    "（最多 12 项）";
+  $("writer").showModal();
+  $("generate").disabled = true;
+  $("privacy").textContent = "检查 Harness 默认文本模型…";
+  try {
+    const { model } = await api("status");
+    $("generate").disabled = !model;
+    $("privacy").textContent = model
+      ? "点击生成会将所选问题和相关台词文字发送给 " + model + "，可能计费。不会提交音视频或发起补拍。"
+      : "未配置 Harness 默认文本模型，可以编辑并复制本地草稿。";
+  } catch (err) {
+    $("privacy").textContent = err.message;
+  }
+};
+$("generate").onclick = async () => {
+  const t = take(),
+    indices = promptSelection(t);
+  const ctl = new AbortController();
+  pendingWriter = ctl;
+  $("generate").disabled = true;
+  $("generate").textContent = "生成中…";
+  try {
+    const data = await api(
+      "retakes",
+      JSON.stringify({ reviewId: t.reviewId, indices, ai: true }),
+      ctl.signal,
+    );
+    if (ctl.signal.aborted) return;
+    $("draft").value = data.text;
+    $("promptScope").textContent = "AI 提示词 · " + data.model + " · 发布前请核对原文";
+    t.promptText = data.text;
+    t.promptKey = indices.join(",");
+  } catch (err) {
+    if (!ctl.signal.aborted) $("privacy").textContent = err.message;
+  } finally {
+    pendingWriter = null;
+    $("generate").disabled = false;
+    $("generate").textContent = "用 AI 生成";
+  }
+};
+$("draft").oninput = () => {
+  const t = take();
+  t.promptText = $("draft").value;
+  t.promptKey = promptSelection(t).join(",");
+};
+$("writer").onclose = () => {
+  pendingWriter?.abort();
+  $("copyDraft").textContent = "复制提示词";
+};
+$("exitWriter").onclick = () => $("writer").close();
+$("copyDraft").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("draft").value);
+    $("copyDraft").textContent = "已复制";
+  } catch {
+    $("draft").select();
+    $("copyDraft").textContent = "请按 Ctrl+C";
+  }
+};

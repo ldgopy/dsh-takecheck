@@ -1,0 +1,7 @@
+url: https://github.com/ldgopy/dsh-takecheck
+name: ldgopy/dsh-takecheck
+category: vision
+description:
+  en: 'Review Mandarin takes against a script, compare burned-in captions, faces and product regions locally, and draft retake prompts for individual shots from Short Drama exports.'
+  zh: '对照原稿复核中文口播，在本机抽查画面字幕、单人镜头和商品区域，导入短剧成片后可按镜头生成补拍提示词。'
+icon: https://raw.githubusercontent.com/ldgopy/dsh-takecheck/main/docs/icon-180.png
