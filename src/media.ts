@@ -52,9 +52,13 @@ export function run(
     proc.stderr.setEncoding("utf8").on("data", (s) => {
       log = (log + s).slice(-512000);
     });
-    proc.once("error", reject);
+    let failure: Error | undefined;
+    proc.once("error", (e) => {
+      failure = e;
+    });
     proc.once("close", (code) => {
       if (signal.aborted) return reject(signal.reason);
+      if (failure) return reject(failure);
       if (length > limit) return reject(Error("解码输出超限，请裁短视频"));
       if (code !== 0)
         return reject(Error(log.trim().slice(-500) || "处理超时或进程退出，请检查视频及本机运行环境"));
@@ -155,6 +159,10 @@ export async function scan(file: string, info: MediaInfo, signal: AbortSignal) {
       "-nostats",
       "-nostdin",
       "-xerror",
+      "-threads",
+      "2",
+      "-filter_threads",
+      "2",
       ...input(file),
       "-t",
       "601",

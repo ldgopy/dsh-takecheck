@@ -64,12 +64,16 @@ export function readDrama(raw: Sidecars, duration: number): Drama {
   if (byId.size !== shots.length) throw Error("plan.json 中有重复镜号");
   const cuts: Cut[] = [],
     script: string[] = [];
-  let prev = "";
+  let prev = "",
+    total = 0;
+  const lengths = new Map(shots.map((s) => [s.id, s.dialogue.join("\n").length]));
   for (const seg of data.segments) {
     const shot = byId.get(seg.shot);
     const end = round(seg.at + seg.frames / 24);
     if (!shot || end > duration + 0.15 || seg.at < (cuts.at(-1)?.end ?? 0) - 0.002)
       throw Error("成片与短剧镜头时间线不匹配 " + seg.shot);
+    total += lengths.get(seg.shot)!;
+    if (total > 300000) throw Error("剪辑中重复的镜头台词过多，请分段审片");
     if (prev !== seg.shot) script.push(...shot.dialogue);
     prev = seg.shot;
     cuts.push({

@@ -1,10 +1,13 @@
+import { best } from "./ranking.ts";
+export { best, priority } from "./ranking.ts";
+import { clipQueue, together, visionQueue } from "./scheduler.ts";
 import { readFileSync } from "node:fs";
 import { join, basename, extname } from "node:path";
-import { visualOptions, visualReview, resources, matchOCR, type Evidence } from "./vision.ts";
+import { visualOptions, visualReview, resources, matchOCR, validateVisual } from "./vision.ts";
 import { readDrama, mapShot, type Sidecars } from "./drama.ts";
 import { draft } from "./retakes.ts";
 import { z } from "zod";
-import { differences, parseSrt, type Issue, type Segment } from "./dialogue.ts";
+import { differences, parseSrt, type Segment } from "./dialogue.ts";
 import { probe, run, scan, ffmpeg, ffprobe } from "./media.ts";
 import { ensureModels, present, modelBytes } from "./models.ts";
 
@@ -55,7 +58,17 @@ export function demo() {
     })),
   };
 }
-export async function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
+export function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
+  return clipQueue.run(signal, () => inspectClip(clip, opts, signal));
+}
+
+async function transcribe(file: string, signal: AbortSignal) {
+  await ensureModels(signal);
+  const { data } = await run(process.execPath, [speech, file], signal, 2000000, 600000);
+  return JSON.parse(data.toString()) as Segment[];
+}
+
+async function inspectClip(clip: Clip, opts: Options, signal: AbortSignal) {
   const { file, srt } = clip;
   if (!filePattern.test(file)) throw Error("不支持的视频扩展名 " + extname(file));
   const info = await probe(file, signal);
@@ -65,14 +78,21 @@ export async function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
   const listen = opts.speech ?? (!!script && !subs && !opts.ocr && !drama);
   if (script && !listen && !subs && !opts.ocr && !drama)
     throw Error("核对原稿需要同名 SRT、本地语音识别或 OCR");
-  const issues: Issue[] = await scan(file, info, signal);
+  validateVisual(opts, info.duration);
+  const visualEnabled = opts.person || opts.product || opts.ocr;
+  const [issues, transcript, visual] = await together(signal, [
+    (s) => scan(file, info, s),
+    async (s) => (listen && info.audio ? transcribe(file, s) : undefined),
+    async (s) => (visualEnabled ? visionQueue.run(s, () => visualReview(file, info, opts, s)) : undefined),
+  ] as const);
   const checks = ["video", "audio"];
   if (subs) {
-    if (subs.at(-1)!.end > info.duration + 0.25)
+    const overrun = subs.find((c) => c.end > info.duration + 0.25);
+    if (overrun)
       issues.push({
         kind: "timing",
         source: "subtitles",
-        start: Math.min(subs.at(-1)!.start, info.duration),
+        start: Math.min(overrun.start, info.duration),
         end: info.duration,
         priority: "review",
       });
@@ -81,11 +101,7 @@ export async function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
       issues.push(...differences(script, subs, "subtitles", opts.names));
     }
   }
-  let transcript: Segment[] | undefined;
-  if (listen && info.audio) {
-    await ensureModels(signal);
-    const { data } = await run(process.execPath, [speech, file], signal, 2000000, 600000);
-    transcript = JSON.parse(data.toString()) as Segment[];
+  if (transcript) {
     checks.push("speech");
     if (!transcript.length)
       issues.push({ kind: "noSpeech", source: "speech", start: 0, end: info.duration, priority: "high" });
@@ -104,10 +120,8 @@ export async function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
         issues.splice(k, 1);
     }
   }
-  let vision: Evidence | undefined;
-  if (opts.person || opts.product || opts.ocr) {
-    const visual = await visualReview(file, info, opts, signal);
-    vision = visual.vision;
+  const vision = visual?.vision;
+  if (visual && vision) {
     issues.push(...visual.issues);
     for (const key of ["ocr", "person", "product"] as const) if (opts[key]) checks.push(key);
     if (drama) {
@@ -147,24 +161,23 @@ export async function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
   };
 }
 export type Take = Awaited<ReturnType<typeof inspect>>;
-export function priority(take: Take) {
-  return take.issues.reduce((n, i) => n + (i.priority === "high" ? 10 : 1), 0);
-}
-export function best(takes: Take[]) {
-  if (takes.length < 2 || takes.some((t) => t.checks.join() !== takes[0].checks.join())) return null;
-  const sorted = takes.map((t, i) => ({ score: priority(t), i })).sort((a, b) => a.score - b.score);
-  return sorted[0].score === sorted[1].score ? null : sorted[0].i;
-}
 export async function compare(
   clips: Clip[],
   opts: Options,
   signal: AbortSignal,
-  progress = (s: string) => {},
+  progress: (s: string) => void = () => {},
 ) {
-  const takes: Take[] = [];
-  for (const [i, clip] of clips.entries()) {
-    progress("审片 " + (i + 1) + "/" + clips.length + " · " + basename(clip.file));
-    takes.push(await inspect(clip, opts, signal));
-  }
+  if (!clips.length || clips.length > 12) throw Error("每批 1–12 条视频");
+  let completed = 0;
+  progress("审片 0/" + clips.length);
+  const takes = await together(
+    signal,
+    clips.map((clip) => async (s: AbortSignal) => {
+      const take = await inspect(clip, opts, s);
+      s.throwIfAborted();
+      progress("审片 " + ++completed + "/" + clips.length + " · " + basename(clip.file));
+      return take;
+    }),
+  );
   return { version, script: opts.script || takes[0]?.drama?.script, takes, preferred: best(takes) };
 }

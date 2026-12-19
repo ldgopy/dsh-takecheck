@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mapShot, readDrama } from "../lib/drama.js";
@@ -139,9 +140,44 @@ test("market entry and screenshots match plugin metadata", () => {
     assert.ok(existsSync(file));
   }
   assert.ok(existsSync("docs/icon-180.png"));
-  for (const file of ["ort.wasm.bundle.min.mjs", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"])
+  for (const file of ["ort.node.min.mjs", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"])
     assert.ok(existsSync("lib/ort/" + file));
   assert.ok(existsSync(meta.dsh.bundle.patch));
   assert.ok(existsSync("README.en.md"));
   assert.ok(existsSync("README.md"));
 });
+test(
+  "prebuilt package includes all runtime entry points without model or dev artifacts",
+  { skip: !process.env.npm_execpath },
+  () => {
+    const [pkg] = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [process.env.npm_execpath, "pack", "--dry-run", "--ignore-scripts", "--json"],
+        { encoding: "utf8", windowsHide: true },
+      ),
+    );
+    const files = new Set(pkg.files.map((f) => f.path));
+    for (const file of [
+      "lib/index.js",
+      "lib/inputs.js",
+      "lib/ranking.js",
+      "lib/scheduler.js",
+      "lib/vision-worker.js",
+      "lib/ort/ort.node.min.mjs",
+      "lib/ort/ort-wasm-simd-threaded.mjs",
+      "lib/ort/ort-wasm-simd-threaded.wasm",
+      "ui/app.js",
+      "ui/client.js",
+      "ui/index.html",
+      "locale/en.json",
+      "locale/zh.json",
+      "cordis.yml",
+      "README.en.md",
+      "third-party/onnxruntime/LICENSE",
+    ])
+      assert.ok(files.has(file), file);
+    for (const file of files)
+      assert.doesNotMatch(file, /^\.tmp\/|^test\/|^src\/|\.onnx$|\.env$|ort\.wasm\.bundle/);
+  },
+);

@@ -10,5 +10,5 @@ const metadata = JSON.parse(readFileSync(join(src, "..", "package.json"), "utf8"
 if (metadata.version !== "1.25.1" || metadata.license !== "MIT")
   throw Error("Verify the WASM runtime and update third-party notices");
 mkdirSync(target, { recursive: true });
-for (const name of ["ort.wasm.bundle.min.mjs", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"])
+for (const name of ["ort.node.min.mjs", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"])
   copyFileSync(join(src, name), join(target, name));

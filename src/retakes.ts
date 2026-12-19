@@ -40,7 +40,7 @@ export function draft(issue: Issue, cut?: Cut) {
     silence: "先确认是否需要停顿，若漏音则补录同期声，保持原环境底噪和口型同步。",
     noAudio: "检查导出音轨。确需同期声时补录，并与动作同步。",
     noSpeech: "先复听音轨，再按原台词清晰收音，降低背景噪声。",
-    timing: "将最后一条字幕收在片尾以内，检查字幕时长。",
+    timing: "将超出片尾的字幕收在视频时长内，检查字幕时长。",
     faceChange:
       "回看 " +
       issue.referenceAt +
@@ -67,6 +67,7 @@ export async function generate(
   writer: Writer | undefined,
   signal: AbortSignal,
 ) {
+  signal.throwIfAborted();
   const indices = [...new Set(args.indices ?? issues.slice(0, 12).map((_, i) => i + 1))];
   if (!indices.length) throw Error("没有待复核问题");
   const rows = indices.map((index) => {
@@ -90,7 +91,8 @@ export async function generate(
   const pieces = new Map<number, string>();
   let finished = "";
   const stream = writer.stream({
-    ...target,
+    provider: target.provider,
+    model: target.model,
     signal: abort,
     maxTokens: 2400,
     system:
@@ -105,8 +107,9 @@ export async function generate(
       pieces.set(index, chunk.block.text);
     if (chunk.type === "finish") finished = chunk.reason ?? "";
   }
+  abort.throwIfAborted();
   const text = [...pieces.values()].join("\n").trim();
-  if (!text || /error|abort|cancel|length|fail/i.test(finished))
+  if (!text || !finished || /error|abort|cancel|length|fail/i.test(finished))
     throw Error("模型未返回完整提示词，请保留本地草稿后重试");
   return { mode: "ai", text, model: target.model, rows };
 }

@@ -1,4 +1,5 @@
-"use strict";
+import { best } from "./ranking.js";
+let batchWidth = 1;
 const $ = (id) => document.getElementById(id),
   player = $("player");
 const titles = {
@@ -52,7 +53,14 @@ let report,
   storageKey,
   marks = {};
 const take = () => report?.takes[current];
-const stamp = (n) => String(Math.floor(n / 60)).padStart(2, "0") + ":" + (n % 60).toFixed(2).padStart(5, "0");
+function stamp(n) {
+  const centis = Math.round(n * 100);
+  return (
+    String(Math.floor(centis / 6000)).padStart(2, "0") +
+    ":" +
+    ((centis % 6000) / 100).toFixed(2).padStart(5, "0")
+  );
+}
 const action = (label, fn, cls = "") => {
   const el = node("button", label, cls);
   el.onclick = fn;
@@ -83,13 +91,14 @@ async function api(path, body, signal) {
   if (!res.ok) throw Error(data?.error || "审片失败");
   return data;
 }
-async function load(data, isDemo = false) {
+async function load(data, isDemo = false, request = serial) {
   if (!data) return notify("还没有聊天审片记录，可导入视频或体验样片");
   const key = JSON.stringify([
     data.script,
     data.takes.map((t) => [t.name, t.duration, t.issues, t.fingerprint]),
   ]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  if (request !== serial) return;
   storageKey =
     "takecheck-" +
     Array.from(new Uint8Array(digest))
@@ -349,7 +358,7 @@ async function openReport(mode) {
   try {
     let data = mode !== "demo" ? await api("latest") : null;
     if (!data && mode !== "latest") data = await api("demo", "{}");
-    if (id === serial) await load(data, !!data?.takes[0]?.url.endsWith("/demo-0"));
+    if (id === serial) await load(data, !!data?.takes[0]?.url.endsWith("/demo-0"), id);
   } catch (err) {
     notify(err.message);
     $("empty").textContent = "点击导入视频，开始审片。";
@@ -372,9 +381,20 @@ $("modal").oncancel = (e) => {
 };
 async function choose(list) {
   if (controller) return;
-  files = Array.from(list);
-  const txt = files.find((x) => /\.txt$/i.test(x.name));
-  if (txt && txt.size < 100000) $("copy").value = await txt.text();
+  const selected = Array.from(list);
+  const previous = files.find((x) => /\.txt$/i.test(x.name));
+  files = selected;
+  const txt = selected.find((x) => /\.txt$/i.test(x.name));
+  if (previous || txt) $("copy").value = "";
+  if (txt) {
+    if (txt.size > 100000) {
+      $("progress").textContent = "原稿超过 100 KB";
+      return;
+    }
+    const text = await txt.text();
+    if (files !== selected) return;
+    $("copy").value = text;
+  }
   $("selection").textContent = files.map((x) => x.name).join(" · ");
 }
 $("files").onchange = (e) => choose(e.target.files);
@@ -394,7 +414,9 @@ $("form").onsubmit = async (e) => {
     .map((s) => s.trim())
     .filter(Boolean);
   const takes = [];
-  controller = new AbortController();
+  const batch = new AbortController();
+  controller = batch;
+  const signal = batch.signal;
   $("submit").disabled = true;
   try {
     const sidecar = (name) => files.find((f) => f.name.toLowerCase() === name);
@@ -430,8 +452,11 @@ $("form").onsubmit = async (e) => {
       (productRegion.length !== 4 || !productRegion.every((v) => Number.isFinite(v) && v >= 0 && v <= 1))
     )
       throw Error("请输入 4 个 0 至 100 的区域百分比");
+    if (files.some((f) => /\.txt$/i.test(f.name) && f.size > 100000)) throw Error("原稿超过 100 KB");
     if (clips.length < 1 || clips.length > 12) throw Error("请选择 1–12 条视频");
-    for (const [i, file] of clips.entries()) {
+    let next = 0,
+      complete = 0;
+    async function processClip(file, i) {
       if (file.size > 512 * 1024 * 1024) throw Error(file.name + " 超过 512 MiB");
       const side = files.find(
         (x) => x.name.toLowerCase() === file.name.replace(/\.[^.]+$/, ".srt").toLowerCase(),
@@ -454,25 +479,36 @@ $("form").onsubmit = async (e) => {
         },
         drama,
       };
-      $("progress").textContent = "正在检查 " + (i + 1) + " / " + clips.length + " · " + file.name;
+      signal.throwIfAborted();
       const body = new Blob([JSON.stringify(meta) + "\n", file]);
-      const t = await api("inspect", body, controller.signal);
-      takes.push({ ...t, url: URL.createObjectURL(file), fingerprint: file.size + "-" + file.lastModified });
+      const t = await api("inspect", body, signal);
+      signal.throwIfAborted();
+      takes[i] = { ...t, url: URL.createObjectURL(file), fingerprint: file.size + "-" + file.lastModified };
+      $("progress").textContent = "已检查 " + ++complete + " / " + clips.length + " · " + file.name;
     }
-    const scores = takes.map((t) => t.issues.reduce((a, x) => a + (x.priority === "high" ? 10 : 1), 0));
-    const min = Math.min(...scores);
-    const preferred =
-      takes.length > 1 &&
-      takes.every((t) => t.checks.join() === takes[0].checks.join()) &&
-      scores.filter((x) => x === min).length === 1
-        ? scores.indexOf(min)
-        : null;
+    $("progress").textContent = "正在检查 0 / " + clips.length;
+    const workers = Array.from({ length: Math.min(batchWidth, clips.length) }, async () => {
+      while (next < clips.length) {
+        signal.throwIfAborted();
+        const index = next++;
+        await processClip(clips[index], index);
+      }
+    });
+    try {
+      await Promise.all(workers);
+    } catch (error) {
+      if (!signal.aborted) batch.abort(error);
+      await Promise.allSettled(workers);
+      throw error;
+    }
+    signal.throwIfAborted();
+    const preferred = best(takes);
     serial++;
     await load({ takes, script: script || takes[0]?.drama?.script, preferred });
     $("modal").close();
   } catch (err) {
-    for (const t of takes) URL.revokeObjectURL(t.url);
-    $("progress").textContent = controller.signal.aborted ? "已取消" : err.message;
+    for (const t of takes) if (t) URL.revokeObjectURL(t.url);
+    $("progress").textContent = err.name === "AbortError" ? "已取消" : err.message;
   } finally {
     controller = null;
     $("submit").disabled = false;
@@ -530,6 +566,7 @@ openReport("initial");
 function refresh() {
   api("status")
     .then((s) => {
+      batchWidth = s.batchWidth === 2 ? 2 : 1;
       const ready = s.modelsPresent && s.speechEngine;
       $("engine").textContent = !s.mediaReady
         ? "FFmpeg 未就绪"
@@ -640,11 +677,13 @@ $("prompts").onclick = async () => {
     " 项 · " +
     (same || automatic ? "已保存提示词" : "本地草稿") +
     "（最多 12 项）";
+  $("draft").readOnly = false;
   $("writer").showModal();
   $("generate").disabled = true;
   $("privacy").textContent = "检查 Harness 默认文本模型…";
   try {
-    const { model } = await api("status");
+    const { model } = await api("model");
+    if (!$("writer").open || t !== take()) return;
     $("generate").disabled = !model;
     $("privacy").textContent = model
       ? "点击生成会将所选问题和相关台词文字发送给 " + model + "，可能计费。不会提交音视频或发起补拍。"
@@ -659,6 +698,7 @@ $("generate").onclick = async () => {
   const ctl = new AbortController();
   pendingWriter = ctl;
   $("generate").disabled = true;
+  $("draft").readOnly = true;
   $("generate").textContent = "生成中…";
   try {
     const data = await api(
@@ -674,9 +714,12 @@ $("generate").onclick = async () => {
   } catch (err) {
     if (!ctl.signal.aborted) $("privacy").textContent = err.message;
   } finally {
-    pendingWriter = null;
-    $("generate").disabled = false;
-    $("generate").textContent = "用 AI 生成";
+    if (pendingWriter === ctl) {
+      pendingWriter = null;
+      $("draft").readOnly = false;
+      $("generate").disabled = !$("writer").open;
+      $("generate").textContent = "用 AI 生成";
+    }
   }
 };
 $("draft").oninput = () => {
@@ -686,6 +729,8 @@ $("draft").oninput = () => {
 };
 $("writer").onclose = () => {
   pendingWriter?.abort();
+  pendingWriter = null;
+  $("generate").textContent = "用 AI 生成";
   $("copyDraft").textContent = "复制提示词";
 };
 $("exitWriter").onclick = () => $("writer").close();

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { differences, round, type Issue, type Segment } from "./dialogue.ts";
+import { differences, type Issue, type Segment } from "./dialogue.ts";
 import { ensureModels, groups, present, type Group } from "./models.ts";
 import { run, type MediaInfo } from "./media.ts";
 

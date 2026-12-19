@@ -1,4 +1,6 @@
 // Adapted from ldgopy/dsh-short-drama (Apache-2.0) for sampled frames and WASM inference.
+import { availableParallelism } from "node:os";
+import { parallel } from "./scheduler.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -6,10 +8,11 @@ import sharp, { type Sharp } from "sharp";
 import { models as modelDir } from "./models.ts";
 import type { InferenceSession as Session } from "onnxruntime-web/wasm";
 const { InferenceSession, Tensor, env }: typeof import("onnxruntime-web/wasm") = await import(
-  new URL("./ort/ort.wasm.bundle.min.mjs", import.meta.url).href
+  new URL("./ort/ort.node.min.mjs", import.meta.url).href
 );
 
-env.wasm.numThreads = 1;
+// Four threads leave room for decoding, ASR and the desktop UI.
+env.wasm.numThreads = parallel ? Math.min(4, Math.floor(availableParallelism() / 2)) : 1;
 env.wasm.proxy = false;
 const sessions = new Map<string, Promise<Session>>();
 function visionModel(name: string) {
@@ -114,7 +117,7 @@ function align(frame: Frame, points: number[][]) {
     }
   return { pixels, width: 112, height: 112 };
 }
-export async function faces(frame: Frame, compare = true) {
+export async function singleFace(frame: Frame, referenceAngle?: string) {
   const small = await resize(image(frame), 640, 640, "contain");
   const { vector } = await infer("faceDetect", small);
   const ratio = Math.max(frame.width, frame.height) / 640;
@@ -134,30 +137,26 @@ export async function faces(frame: Frame, compare = true) {
       candidates.push({ score, points });
     }
   }
-  const seen: number[][] = [];
-  const result: {
-    vector: Float32Array;
-    angle: "front" | "left" | "right";
-    x: number;
-    y: number;
-    eyeWidth: number;
-  }[] = [];
+  let selected: { x: number; y: number; points: number[][] } | undefined;
   for (const { points } of candidates.sort((a, b) => b.score - a.score)) {
     const [x, y] = points[2];
     if (Math.hypot(points[0][0] - points[1][0], points[0][1] - points[1][1]) < 13) continue;
-    if (seen.some(([u, v]) => Math.hypot(u - x, v - y) < 20 * ratio)) continue;
-    seen.push([x, y]);
-    const dx = points[1][0] - points[0][0],
-      dy = points[1][1] - points[0][1];
-    const yaw = ((x - points[0][0]) * dx + (y - points[0][1]) * dy) / (dx * dx + dy * dy) - 0.5;
-    const angle = yaw < -0.18 ? "left" : yaw > 0.18 ? "right" : "front";
-    const vector = compare
-      ? ((await infer("faceMatch", align(frame, points))).first.data as Float32Array)
-      : new Float32Array(0);
-    result.push({ vector, angle, x, y, eyeWidth: Math.hypot(dx, dy) });
-    if (result.length >= 5) break;
+    if (selected) {
+      if (Math.hypot(selected.x - x, selected.y - y) < 20 * ratio) continue;
+      return; // Multiple faces never produce a reference or a comparison.
+    }
+    selected = { x, y, points };
   }
-  return result;
+  if (!selected) return;
+  const { x, y, points } = selected;
+  const dx = points[1][0] - points[0][0],
+    dy = points[1][1] - points[0][1];
+  if (Math.hypot(dx, dy) < 18) return;
+  const yaw = ((x - points[0][0]) * dx + (y - points[0][1]) * dy) / (dx * dx + dy * dy) - 0.5;
+  const angle = yaw < -0.18 ? "left" : yaw > 0.18 ? "right" : "front";
+  if (referenceAngle && angle !== referenceAngle) return;
+  const embedding = (await infer("faceMatch", align(frame, points))).first.data as Float32Array;
+  return { angle, vector: embedding };
 }
 export async function feature(input: Sharp) {
   const { first } = await infer("dinoSmall", await resize(input, 224, 224));
@@ -194,13 +193,13 @@ async function readLine(crop: Sharp, w: number, h: number, variant: string) {
   }
   return { text: text.trim(), confidence: +(total / (text.length || 1)).toFixed(2) };
 }
-export async function subtitles(frame: Frame) {
+export async function subtitles(frame: Frame, minTop = 0.5) {
   const variant = "tiny";
   const { width, height } = frame;
   const top = Math.floor(height / 64) * 32;
   const area = { pixels: frame.pixels.subarray(top * width * 3), width, height: height - top };
   const mask = (await infer(variant + "Detect", area)).first.data as Float32Array;
-  // ACT: 下半画面按水平方向分行，仅筛查字幕，不尝试抹掉画面中的字。
+  // 按水平行提取下半画面的字幕。
   const rows: { x: number; y: number; right: number; bottom: number }[] = [];
   for (let y = 0; y < area.height; y++) {
     let left = width,
@@ -228,7 +227,10 @@ export async function subtitles(frame: Frame) {
     const margin = Math.ceil(h * 0.6);
     const left = Math.max(0, row.x - margin),
       y = Math.max(0, row.y - margin);
+    if ((top + y) / height < minTop) continue;
     const w = Math.min(width, row.right + margin) - left;
+    const center = (left + w / 2) / width;
+    if (center <= 0.18 || center >= 0.82) continue;
     const size = Math.min(area.height, row.bottom + margin) - y;
     const line = await readLine(
       image(area).extract({ left, top: y, width: w, height: size }),
@@ -237,7 +239,7 @@ export async function subtitles(frame: Frame) {
       variant,
     );
     if (line.text.length < 2 || line.confidence < 0.68) continue;
-    result.push({ ...line, topRatio: (top + y) / height, center: (left + w / 2) / width });
+    result.push({ ...line, topRatio: (top + y) / height, center });
   }
   return result;
 }

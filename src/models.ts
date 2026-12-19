@@ -1,3 +1,4 @@
+import { Queue } from "./scheduler.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, statSync } from "node:fs";
 import { mkdir, rename, unlink } from "node:fs/promises";
@@ -126,27 +127,42 @@ export function present(group: Group = "speech") {
   );
 }
 const verified = new Map<string, string>();
-async function valid(file: string, size: number, sha: string) {
+async function valid(file: string, size: number, sha: string, signal: AbortSignal) {
   const stat = statSync(file, { throwIfNoEntry: false });
-  if (stat?.size !== size) return false;
-  const stamp = sha + "-" + stat.mtimeMs + "-" + stat.ctimeMs;
+  if (!stat?.isFile() || stat.size !== size) return false;
+  const stamp = [sha, stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs].join("-");
   if (verified.get(file) === stamp) return true;
   const h = createHash("sha256");
-  for await (const chunk of createReadStream(file)) h.update(chunk);
+  for await (const chunk of createReadStream(file, { signal, highWaterMark: 512 * 1024 })) h.update(chunk);
   if (h.digest("hex") !== sha) return false;
   if (!file.endsWith(".part")) verified.set(file, stamp);
   return true;
 }
-export async function ensureModels(
+// Same-group callers share the verified file cache and never race a download.
+const locks = new Map<Group, Queue>();
+export function ensureModels(
   signal: AbortSignal,
   download = false,
-  progress = (s: string) => {},
+  progress: (s: string) => void = () => {},
   group: Group = "speech",
+) {
+  let lock = locks.get(group);
+  if (!lock) {
+    lock = new Queue(1);
+    locks.set(group, lock);
+  }
+  return lock.run(signal, () => prepare(signal, download, progress, group));
+}
+async function prepare(
+  signal: AbortSignal,
+  download: boolean,
+  progress: (s: string) => void,
+  group: Group,
 ) {
   for (const [name, size, sha, url] of groups[group]) {
     signal.throwIfAborted();
     const dest = join(models, name);
-    if (await valid(dest, size, sha)) continue;
+    if (await valid(dest, size, sha, signal)) continue;
     if (!download) throw Error("请先调用 takecheckSetup 安装并校验 " + group + " 模型");
     if (statSync(dest, { throwIfNoEntry: false })) throw Error("模型文件校验失败，请先移走损坏文件 " + dest);
     await mkdir(models, { recursive: true });
@@ -173,7 +189,8 @@ export async function ensureModels(
         createWriteStream(temp, { flags: "wx" }),
         { signal: timeout },
       );
-      if (!(await valid(temp, size, sha))) throw Error(name + " 下载内容校验失败");
+      if (!(await valid(temp, size, sha, signal))) throw Error(name + " 下载内容校验失败");
+      signal.throwIfAborted();
       await rename(temp, dest);
     } catch (err) {
       signal.throwIfAborted();

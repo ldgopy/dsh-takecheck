@@ -1,9 +1,10 @@
 import { createReadStream, createWriteStream, readFileSync, statSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pipeline } from "node:stream/promises";
+import { batchWidth } from "./scheduler.ts";
 import { randomUUID } from "node:crypto";
 import { generate, requestSchema, type Writer } from "./retakes.ts";
 import type { Issue } from "./dialogue.ts";
@@ -35,6 +36,27 @@ const mime: Record<string, string> = {
   ".flv": "video/x-flv",
 };
 const prefix = "/takecheck";
+const assets = new Map(
+  [
+    ["/takecheck/", "index.html"],
+    ["/takecheck/app.js", "app.js"],
+    ["/takecheck/style.css", "style.css"],
+    ["/takecheck/ranking.js", "ranking.js"],
+  ].map(
+    ([url, asset]) =>
+      [
+        url,
+        {
+          content: readFileSync(
+            asset === "ranking.js"
+              ? join(import.meta.dirname, asset)
+              : join(import.meta.dirname, "..", "ui", asset),
+          ),
+          type: asset.endsWith(".js") ? "text/javascript" : asset.endsWith(".css") ? "text/css" : "text/html",
+        },
+      ] as const,
+  ),
+);
 function send(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(value));
 }
@@ -42,22 +64,30 @@ async function receive(req: IncomingMessage, signal: AbortSignal) {
   const bytes = Number(req.headers["content-length"]);
   if (!(bytes > 0 && bytes <= maxBytes + 2500000)) throw Error("单个文件上限为 512 MiB");
   const iterator = req.iterator({ destroyOnReturn: false });
-  let meta = Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  let length = 0;
   while (true) {
     const chunk = await iterator.next();
     if (chunk.done) throw Error("缺少文件");
-    meta = Buffer.concat([meta, chunk.value]);
-    const split = meta.indexOf(10);
-    if (split > 2500000 || (split < 0 && meta.length > 2500000)) throw Error("原稿或字幕过长");
+    const part: Buffer = chunk.value;
+    const split = part.indexOf(10);
+    const head = split < 0 ? part : part.subarray(0, split);
+    length += head.length;
+    if (length > 2500000) throw Error("原稿或字幕过长");
+    chunks.push(head);
     if (split < 0) continue;
-    const parsed = upload.parse(JSON.parse(meta.subarray(0, split).toString()));
+    const parsed = upload.parse(
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, length))),
+    );
+    chunks.length = 0;
+    const first = part.subarray(split + 1);
     const root = resolve(tmpdir()),
       dir = await mkdtemp(join(root, "takecheck-"));
     const file = join(dir, "video" + extname(parsed.name).toLowerCase());
     try {
       async function* stream() {
         let size = 0;
-        for (let part = meta.subarray(split + 1); ; ) {
+        for (let part = first; ; ) {
           size += part.length;
           if (size > maxBytes) throw Error("文件过大");
           yield part;
@@ -108,8 +138,9 @@ export function workbench(writer?: Writer) {
   // Playback is restricted to the last explicitly reviewed batch in this host session.
   const videos = new Map<string, { file: string; size: number; mtimeMs: number; ino: number }>();
   let latest: unknown,
-    demoReport: unknown,
+    demoReport: { takes: { reviewId: string }[] } | undefined,
     busy = false;
+  let uploads = 0;
   function expose(report: Report, clips: Clip[], sample = false) {
     if (!sample) for (const key of videos.keys()) if (!key.startsWith("demo-")) videos.delete(key);
     const takes = report.takes.map((take, i) => {
@@ -147,36 +178,24 @@ export function workbench(writer?: Writer) {
         if (site && site !== "same-origin" && site !== "none")
           return send(res, 403, { error: "仅限同源请求" });
         if (req.method === "GET" || req.method === "HEAD") {
-          const assets = new Map([
-            ["/takecheck/", "index.html"],
-            ["/takecheck/app.js", "app.js"],
-            ["/takecheck/style.css", "style.css"],
-          ]);
           const asset = assets.get(path || "");
           if (asset) {
-            const content = readFileSync(join(import.meta.dirname, "..", "ui", asset));
-            res
-              .writeHead(200, {
-                "Content-Type":
-                  (
-                    {
-                      "index.html": "text/html",
-                      "app.js": "text/javascript",
-                      "style.css": "text/css",
-                    } as Record<string, string>
-                  )[asset] + "; charset=utf-8",
-              })
-              .end(content);
+            res.writeHead(200, { "Content-Type": asset.type + "; charset=utf-8" }).end(asset.content);
             return;
           }
           if (path === prefix + "/latest") return send(res, 200, latest ?? null);
+          if (path === prefix + "/model") return send(res, 200, { model: writer?.target()?.model });
           if (path === prefix + "/status")
-            return send(res, 200, { ...(await diagnostics(signal)), model: writer?.target()?.model });
+            return send(res, 200, {
+              ...(await diagnostics(signal)),
+              batchWidth,
+              model: writer?.target()?.model,
+            });
           const ref =
             path?.startsWith(prefix + "/video/") && videos.get(path.slice((prefix + "/video/").length));
           if (ref) {
-            const stat = statSync(ref.file);
-            if (stat.size !== ref.size || stat.mtimeMs !== ref.mtimeMs || stat.ino !== ref.ino)
+            const current = await stat(ref.file);
+            if (current.size !== ref.size || current.mtimeMs !== ref.mtimeMs || current.ino !== ref.ino)
               return send(res, 409, { error: "原文件已改变，请重新审片" });
             return await streamVideo(req, res, ref.file, ref.size);
           }
@@ -186,10 +205,18 @@ export function workbench(writer?: Writer) {
           (path === prefix + "/demo" || path === prefix + "/inspect" || path === prefix + "/retakes")
         ) {
           if (req.headers["x-takecheck"] !== "1") return send(res, 403, { error: "缺少审片请求标识" });
+          if (path === prefix + "/inspect") {
+            if (uploads >= batchWidth) return send(res, 409, { error: "工作台的审片队列已满，请稍后重试" });
+            uploads++;
+            try {
+              return send(res, 200, publish(await receive(req, signal)));
+            } finally {
+              uploads--;
+            }
+          }
           if (busy) return send(res, 409, { error: "工作台正在检查其他素材，请稍后重试" });
           busy = true;
           try {
-            if (path === prefix + "/inspect") return send(res, 200, publish(await receive(req, signal)));
             if (path === prefix + "/retakes") {
               let raw = "";
               for await (const part of req) {
@@ -203,7 +230,7 @@ export function workbench(writer?: Writer) {
               if (!issues) throw Error("审片已过期，请重新导入");
               return send(res, 200, await generate(issues, args, writer, signal));
             }
-            if (!demoReport) {
+            if (!demoReport || !demoReport.takes.every((t) => issued.has(t.reviewId))) {
               const d = demo();
               expose(await compare(d.clips, d.options, signal), d.clips, true);
             }

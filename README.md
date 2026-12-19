@@ -8,19 +8,23 @@ TakeCheck 是 DeepSeek Harness 的视频复核插件。它把口播、外挂字�
 
 ![测试片中，画面内字幕金额与原稿不符，第二镜商品区域也发生变化](https://raw.githubusercontent.com/ldgopy/dsh-takecheck/main/docs/vision.png)
 
+## 0.2.1 性能
+
+在一台 Windows x64 电脑上，三轮交替实测中，15 秒短剧全项审片的中位耗时从 19.60 秒降至 10.27 秒。抽帧数和疑点一致。不同电脑、素材与检测组合的结果会有差异。可设置 `TAKECHECK_CONCURRENCY=1` 后重启，以节省并发任务占用的内存。[基准数据与复测步骤](docs/implementation.md#性能验证)
+
 ## 一分钟试用
 
 在 Harness 的插件管理器安装并启用 **`dsh-takecheck@latest`**。也可以直接把这句话发给 Harness。
 
 > 请用 plugin_manager 在当前配置安装或更新并启用 npm 包 dsh-takecheck@latest。先调用 takecheckStatus 确认版本，再调用 takecheckDemo 比较两条样片，暂时不要下载模型。
 
-如果 npm 或镜像仍返回旧版，可在同一插件管理器中把包名换成下面的 0.2.0 预编译包地址。已在空白 Desktop 配置中验证安装和重启。
+如果 npm 或镜像仍返回旧版，可在同一插件管理器中把包名换成下面的 0.2.1 预编译包地址。已在空白 Desktop 配置中验证安装和重启。
 
 ```text
-https://github.com/ldgopy/dsh-takecheck/releases/download/v0.2.0/dsh-takecheck-0.2.0.tgz
+https://github.com/ldgopy/dsh-takecheck/releases/download/v0.2.1/dsh-takecheck-0.2.1.tgz
 ```
 
-打开「更多 → AI 审片师」或插件详情页，点「体验样片」。如果没有看到入口，重新加载客户端或彻底退出后重启。使用 npm 预编译包，无需源码、Python 或额外的媒体服务密钥。下面的新功能要求 0.2.0 或更高版本。
+打开「更多 → AI 审片师」或插件详情页，点「体验样片」。如果没有看到入口，重新加载客户端或彻底退出后重启。使用 npm 预编译包，无需源码、Python 或额外的媒体服务密钥。请用 `takecheckStatus` 确认已更新到 0.2.1 或更高版本。
 
 [版本 A](examples/take-a.mp4) 的配套字幕为九十九元，约 4.33 秒出现定格，7.25 秒进入黑屏。[版本 B](examples/take-b.mp4) 的九块九与[原稿](examples/script.txt)一致。两条样片都有片尾停顿。体验样片会解码实际视频，使用 SRT 核对台词。想复现下图的实际发音检查，请先准备语音模型，只导入两个 MP4 和原稿，勾选「识别实际音轨」。
 

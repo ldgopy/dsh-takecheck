@@ -100,10 +100,19 @@ function tokenize(cues: Segment[], names: string[]) {
   const number = new RegExp("^([负-]?)(" + n + ")(?:[.点](" + d + "+))?(?:[ \\t]*(元|块钱?|圆))?", "u");
   const sound = new Map<string, string>();
   for (const cue of cues) {
-    const text = cue.text
-      .normalize("NFKC")
-      .toLowerCase()
-      .replace(/(?<=\d),(?=\d{3}(?:\D|$))/g, "");
+    const normalized = cue.text.normalize("NFKC").toLowerCase();
+    // Removing a thousands separator must not shift every later word in the audio.
+    const removed: number[] = [];
+    const text = normalized.replace(/(?<=\d),(?=\d{3}(?:\D|$))/g, (_, offset: number) => {
+      removed.push(offset - removed.length);
+      return "";
+    });
+    let skipped = 0;
+    const times = normalized.length === cue.text.length ? cue.times : undefined;
+    const at = (x: number) => {
+      while (skipped < removed.length && removed[skipped] <= x) skipped++;
+      return times?.[x + skipped] ?? (x === text.length ? cue.end : cue.start);
+    };
     for (let i = 0; i < text.length; ) {
       const rest = text.slice(i);
       const name = names.find((s) => rest.startsWith(s));
@@ -131,7 +140,6 @@ function tokenize(cues: Segment[], names: string[]) {
           (match[4] ? "元" : "");
       }
       const len = raw.length;
-      const at = (x: number) => cue.times?.[x] ?? (x === text.length ? cue.end : cue.start);
       if (/[\p{L}\p{N}%]/u.test(raw)) {
         if (!sound.has(key))
           sound.set(
@@ -144,7 +152,7 @@ function tokenize(cues: Segment[], names: string[]) {
           number: !!match,
           sound: sound.get(key)!,
           start: at(i),
-          end: cue.times ? at(i + len) : cue.end,
+          end: times ? at(i + len) : cue.end,
         });
         if (tokens.length > 3000) throw Error("单条口播最多支持 3000 个有效字符，请分段核对");
       }
@@ -167,6 +175,7 @@ export function differences(
   const a = tokenize([{ start: 0, end: 0, text: script }], keys),
     b = tokenize(cues, keys);
   if (!a.length) throw Error("原稿没有有效的台词");
+  if (a.length === b.length && a.every((t, i) => t.key === b[i].key)) return [];
   // Global alignment across cues. Retain directions, but only two rows of edit costs.
   const width = b.length + 1,
     path = new Uint8Array((a.length + 1) * width);

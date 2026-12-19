@@ -1,4 +1,5 @@
 // Keep native libraries out of the Harness process. Only this subprocess loads Sherpa.
+import { availableParallelism } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { models } from "./models.ts";
@@ -16,7 +17,7 @@ if (process.argv[2] === "--check") {
     modelConfig: {
       senseVoice: { model: join(models, "senseVoice.onnx"), language: "zh", useInverseTextNormalization: 0 },
       tokens: join(models, "tokens.txt"),
-      numThreads: 3,
+      numThreads: Math.min(3, availableParallelism()),
       provider: "cpu",
     },
   });

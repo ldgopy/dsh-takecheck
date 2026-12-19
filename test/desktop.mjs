@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { dirname, join, resolve, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -9,18 +9,27 @@ assert(exe && existsSync(exe), "Pass the installed Desktop executable");
 const temp = resolve(tmpdir()),
   root = mkdtempSync(join(temp, "takecheck 安装-"));
 try {
-  const pkg = process.argv.includes("--published")
-    ? "dsh-takecheck@latest"
-    : join(
-        root,
-        JSON.parse(
-          execFileSync(
-            process.execPath,
-            [process.env.npm_execpath, "pack", "--ignore-scripts", "--json", "--pack-destination", root],
-            { encoding: "utf8", windowsHide: true },
-          ),
-        )[0].filename,
-      );
+  const { name, version } = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"));
+  const pkg = process.argv.includes("--release")
+    ? "https://github.com/ldgopy/dsh-takecheck/releases/download/v" +
+      version +
+      "/" +
+      name +
+      "-" +
+      version +
+      ".tgz"
+    : process.argv.includes("--published")
+      ? "dsh-takecheck@latest"
+      : join(
+          root,
+          JSON.parse(
+            execFileSync(
+              process.execPath,
+              [process.env.npm_execpath, "pack", "--ignore-scripts", "--json", "--pack-destination", root],
+              { encoding: "utf8", windowsHide: true },
+            ),
+          )[0].filename,
+        );
   const env = {
     ...process.env,
     TC_TEST_PKG: pkg,

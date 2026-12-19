@@ -2,11 +2,11 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { round, type Issue } from "./dialogue.ts";
 import { ffmpeg, input, run } from "./media.ts";
-import { faces, cosine, feature, image, closeModels, subtitles, type Frame } from "./vision-kernel.ts";
+import { singleFace, cosine, feature, image, closeModels, subtitles, type Frame } from "./vision-kernel.ts";
 import type { VisionInput, Evidence } from "./vision.ts";
 
 // One short-lived process owns the inference sessions and reference vectors.
-// All paths have been checked before dispatch. Only numeric scores leave the process.
+// All paths have been checked before dispatch. Only scores, OCR lines and review findings leave the process.
 const { file, info, opts }: VisionInput = JSON.parse(readFileSync(0, "utf8"));
 const factor = Math.min(832 / Math.max(info.width, info.height), 1.6);
 const dim = (v: number) => Math.max(64, Math.round((v * factor) / 32) * 32);
@@ -91,18 +91,30 @@ async function item(frame: Frame) {
 }
 let faceAngle: string | undefined;
 async function person(frame: Frame) {
-  const people = await faces(frame);
-  if (people.length !== 1 || people[0].eyeWidth < 18) return;
-  if (faceAngle && faceAngle !== people[0].angle) return;
-  faceAngle = people[0].angle;
-  return people[0].vector;
+  const face = await singleFace(frame, faceAngle);
+  if (!face) return;
+  faceAngle = face.angle;
+  return face.vector;
 }
+// Do not lower the sampling rate. Reuse only byte-for-byte identical consecutive frames.
+let previous:
+  | {
+      pixels: Buffer;
+      person?: Float32Array;
+      product?: Float32Array;
+      lines?: Awaited<ReturnType<typeof subtitles>>;
+    }
+  | undefined;
 async function analyze(frame: Frame, at: number, referenceOnly = false) {
+  const repeat = previous?.pixels.equals(frame.pixels);
+  const current: NonNullable<typeof previous> = repeat ? previous! : { pixels: frame.pixels };
+  previous = current;
   const scores: Evidence["scores"][number] = { at };
   for (const kind of ["person", "product"] as const) {
     const counter = vision[kind];
     if (!counter) continue;
-    const vector = kind === "person" ? await person(frame) : await item(frame);
+    if (!repeat) current[kind] = kind === "person" ? await person(frame) : await item(frame);
+    const vector = current[kind];
     if (!vector) {
       if (referenceOnly)
         throw Error(
@@ -127,9 +139,7 @@ async function analyze(frame: Frame, at: number, referenceOnly = false) {
   if (referenceOnly) return;
   vision.scores.push(scores);
   if (!opts.ocr) return;
-  const lines = (await subtitles(frame)).filter(
-    (l) => l.center > 0.18 && l.center < 0.82 && l.topRatio >= (opts.ocrTop ?? 0.68),
-  );
+  const lines = (current.lines ??= await subtitles(frame, opts.ocrTop ?? 0.68));
   if (!lines.length) return;
   const text = lines.map((l) => l.text).join(" ");
   const confidence = Math.min(...lines.map((l) => l.confidence));

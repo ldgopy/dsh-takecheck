@@ -8,19 +8,23 @@ TakeCheck compares versions of a video inside DeepSeek Harness. It checks Mandar
 
 ![The test clip shows an incorrect price in a burned-in caption and a change in the second shot](https://raw.githubusercontent.com/ldgopy/dsh-takecheck/main/docs/vision.png)
 
+## Performance in 0.2.1
+
+On one Windows x64 PC, median review time for a 15-second episode with all local checks enabled fell from 19.60 to 10.27 seconds across three alternating runs. The frame count and findings matched. Results depend on hardware, footage and enabled checks. Set `TAKECHECK_CONCURRENCY=1` and restart the host for lower memory usage. [Benchmark details and reproduction steps (Chinese)](docs/implementation.md#性能验证)
+
 ## Try it in a minute
 
 Install and enable **`dsh-takecheck@latest`** in the Harness plugin manager. You can paste this request into Harness.
 
 > Use plugin_manager to install or update and enable the npm package dsh-takecheck@latest in this profile. Call takecheckStatus to check the version, then run takecheckDemo to compare both samples. Skip model downloads for now.
 
-If npm or a mirror still resolves to an older version, use this prebuilt 0.2.0 package URL in the same plugin manager. Installation and restart were tested in a fresh Desktop profile.
+If npm or a mirror still resolves to an older version, use this prebuilt 0.2.1 package URL in the same plugin manager. Installation and restart were tested in a fresh Desktop profile.
 
 ```text
-https://github.com/ldgopy/dsh-takecheck/releases/download/v0.2.0/dsh-takecheck-0.2.0.tgz
+https://github.com/ldgopy/dsh-takecheck/releases/download/v0.2.1/dsh-takecheck-0.2.1.tgz
 ```
 
-Open **More → AI 审片师** or the plugin detail page. Choose **体验样片** (Try samples). Reload the client or restart Desktop if the action is missing. The prebuilt npm package needs no source checkout, Python or separate media API key. The features below require 0.2.0 or later.
+Open **More → AI 审片师** or the plugin detail page. Choose **体验样片** (Try samples). Reload the client or restart Desktop if the action is missing. The prebuilt npm package needs no source checkout, Python or separate media API key. Use `takecheckStatus` to verify version 0.2.1 or later.
 
 The subtitle in [Take A](examples/take-a.mp4) says 99 yuan. The picture freezes around 4.33 seconds and cuts to black at 7.25 seconds. [Take B](examples/take-b.mp4) says 9.9 yuan, matching the [script](examples/script.txt). Both clips end with a pause. The demo decodes both clips and compares their SRT files. To check actual speech as shown here, prepare the speech model, import the two MP4 files with the script only and enable **识别实际音轨**.
 
