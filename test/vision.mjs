@@ -6,6 +6,7 @@ import { join, dirname, resolve } from "node:path";
 import { compare } from "../lib/review.js";
 import { ffmpeg } from "../lib/media.js";
 import { ensureModels } from "../lib/models.js";
+import { EvidenceCache } from "../lib/evidence-cache.js";
 import sharp from "sharp";
 
 const signal = AbortSignal.timeout(240000);
@@ -66,11 +67,10 @@ try {
       ],
     }),
   };
-  const result = await compare(
-    [{ file, drama }],
-    { person: true, product: true, referenceAt: undefined, ocr: true },
-    signal,
-  );
+  const cache = new EvidenceCache();
+  const opts = { person: true, product: true, ocr: true };
+  const review = (opts) => compare([{ file, drama }], opts, signal, undefined, cache);
+  const result = await review(opts);
   const t = result.takes[0];
   console.log(
     "OCR",
@@ -85,6 +85,14 @@ try {
   assert.ok(t.issues.some((i) => i.kind === "number" && i.source === "ocr" && i.shot === "shot1"));
   assert.ok(t.issues.some((i) => i.kind === "productChange" && i.shot === "shot2"));
   assert.ok(!JSON.stringify(t).includes("vector"));
+  if (process.env.TAKECHECK_VISION_BACKEND === "wasm") assert.equal(t.vision.backend, "wasm");
+  assert.deepEqual(await review(opts), result);
+  const corrected = await review({ ...opts, script: "今天这杯咖啡只要99元。下午三点来店里见" });
+  assert.ok(!corrected.takes[0].issues.some((i) => i.source === "ocr"));
+  const moved = await review({ ...opts, ocrTop: 0.9 });
+  assert.notDeepEqual(moved.takes[0].vision.ocr, t.vision.ocr);
+  await assert.rejects(review({ ...opts, referenceAt: 1 }), /单人/);
+  assert.deepEqual(await review({ ...opts, ocrTop: 0.9 }), moved);
   if (process.env.TC_VISION_UI) {
     const { chromium } = await import("playwright-core");
     const { workbench } = await import("../lib/web.js");

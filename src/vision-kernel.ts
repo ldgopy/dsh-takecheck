@@ -1,4 +1,6 @@
-// Adapted from ldgopy/dsh-short-drama (Apache-2.0) for sampled frames and WASM inference.
+// Adapted from ldgopy/dsh-short-drama (Apache-2.0) for sampled frames.
+import { createRequire } from "node:module";
+import { workerData } from "node:worker_threads";
 import { availableParallelism } from "node:os";
 import { parallel } from "./scheduler.ts";
 import { readFileSync } from "node:fs";
@@ -6,22 +8,43 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import sharp, { type Sharp } from "sharp";
 import { models as modelDir } from "./models.ts";
-import type { InferenceSession as Session } from "onnxruntime-web/wasm";
-const { InferenceSession, Tensor, env }: typeof import("onnxruntime-web/wasm") = await import(
-  new URL("./ort/ort.node.min.mjs", import.meta.url).href
-);
+import type { InferenceSession as Session } from "onnxruntime-common";
 
-// Four threads leave room for decoding, ASR and the desktop UI.
-env.wasm.numThreads = parallel ? Math.min(4, Math.floor(availableParallelism() / 2)) : 1;
-env.wasm.proxy = false;
+function nativeRuntime() {
+  if (process.env.TAKECHECK_VISION_BACKEND === "wasm") return;
+  try {
+    return createRequire(import.meta.url)("./ort/native/dist/index.js") as typeof import("onnxruntime-node");
+  } catch {
+    // The CPU binding can be unavailable on older hosts and other architectures.
+    return;
+  }
+}
+const native = nativeRuntime();
+export const backend = native ? "native" : "wasm";
+const threads = workerData?.threads ?? (parallel ? Math.min(4, Math.floor(availableParallelism() / 2)) : 1);
+const runtime: typeof import("onnxruntime-common") =
+  native ?? (await import(new URL("./ort/ort.node.min.mjs", import.meta.url).href));
+if (!native) {
+  runtime.env.wasm.numThreads = threads;
+  runtime.env.wasm.proxy = false;
+}
+const { InferenceSession, Tensor } = runtime;
 const sessions = new Map<string, Promise<Session>>();
 function visionModel(name: string) {
   let s = sessions.get(name);
   if (!s) {
-    s = InferenceSession.create(readFileSync(join(modelDir, name + ".onnx")), {
-      executionProviders: ["wasm"],
-      logSeverityLevel: 3,
-    });
+    const path = join(modelDir, name + ".onnx");
+    // Every session owns a thread pool. Idle models must not spin while
+    // another model or a different frame is running.
+    s = native
+      ? InferenceSession.create(path, {
+          executionProviders: ["cpu"],
+          intraOpNumThreads: threads,
+          interOpNumThreads: 1,
+          extra: { session: { "intra_op.allow_spinning": "0" } },
+          logSeverityLevel: 3,
+        })
+      : InferenceSession.create(readFileSync(path), { executionProviders: ["wasm"], logSeverityLevel: 3 });
     sessions.set(name, s);
   }
   return s;

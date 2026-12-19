@@ -15,7 +15,7 @@ The local speech integration, model references, host test strategy and FFmpeg pa
 
 The vision kernel adapts code from [dsh-short-drama](https://github.com/ldgopy/dsh-short-drama) under Apache-2.0. TakeCheck uses [sharp](https://github.com/lovell/sharp) for image preprocessing and [yaml](https://github.com/eemeli/yaml) for the recognition dictionary.
 
-The published npm package includes the prebuilt WebAssembly backend from [ONNX Runtime Web 1.25.1](https://www.npmjs.com/package/onnxruntime-web/v/1.25.1). See the [MIT license](third-party/onnxruntime/LICENSE) and [third-party notices](third-party/onnxruntime/ThirdPartyNotices.txt).
+The build includes the CPU bindings and libraries for Windows x64, Linux x64 and macOS arm64 from [ONNX Runtime Node 1.25.1](https://www.npmjs.com/package/onnxruntime-node/v/1.25.1) and the WebAssembly backend from [ONNX Runtime Web 1.25.1](https://www.npmjs.com/package/onnxruntime-web/v/1.25.1). See the [MIT license](third-party/onnxruntime/LICENSE) and [third-party notices](third-party/onnxruntime/ThirdPartyNotices.txt).
 
 Visual weights are downloaded only on request and remain subject to their respective upstream terms.
 

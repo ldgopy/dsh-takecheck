@@ -3,6 +3,8 @@ import { z } from "zod";
 import { differences, type Issue, type Segment } from "./dialogue.ts";
 import { ensureModels, groups, present, type Group } from "./models.ts";
 import { run, type MediaInfo } from "./media.ts";
+import { visionQueue } from "./scheduler.ts";
+import type { RawEvidence } from "./evidence-cache.ts";
 
 export const visualOptions = {
   ocr: z.boolean().optional().describe("识别画面下半部的内嵌字幕"),
@@ -30,6 +32,7 @@ export const visualSchema = z.strictObject(visualOptions);
 export type VisualOptions = z.infer<typeof visualSchema>;
 export type Reading = Segment & { confidence: number };
 export type Evidence = {
+  backend: "native" | "wasm";
   samples: number;
   interval: number;
   ocr: Reading[];
@@ -72,7 +75,13 @@ export function matchOCR(cues: Reading[], reference: string, names: string[] | u
   return errors.filter((e) => !!e.actual);
 }
 
-export async function visualReview(file: string, info: MediaInfo, raw: VisualOptions, signal: AbortSignal) {
+export async function visualReview(
+  file: string,
+  info: MediaInfo,
+  raw: VisualOptions,
+  signal: AbortSignal,
+  cached?: RawEvidence["visual"],
+) {
   const opts = visualSchema.parse({
     ocr: raw.ocr,
     ocrTop: raw.ocrTop,
@@ -84,14 +93,19 @@ export async function visualReview(file: string, info: MediaInfo, raw: VisualOpt
   validateVisual(opts, info.duration);
   for (const key of ["person", "product", "ocr"] as const)
     if (opts[key]) await ensureModels(signal, false, undefined, key);
+  const key = JSON.stringify([opts, process.env.TAKECHECK_VISION_BACKEND]);
+  if (cached?.key === key) return cached;
   const data: VisionInput = { file, info, opts };
-  const result = await run(
-    process.execPath,
-    [join(import.meta.dirname, "vision-worker.js")],
-    signal,
-    4000000,
-    900000,
-    JSON.stringify(data),
+  const result = await visionQueue.run(signal, () =>
+    run(
+      process.execPath,
+      [join(import.meta.dirname, "vision-worker.js")],
+      signal,
+      4000000,
+      900000,
+      JSON.stringify(data),
+    ),
   );
-  return JSON.parse(result.data.toString()) as { vision: Evidence; issues: Issue[] };
+  const { vision, issues } = JSON.parse(result.data.toString()) as { vision: Evidence; issues: Issue[] };
+  return { key, vision, issues };
 }

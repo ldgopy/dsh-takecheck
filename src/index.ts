@@ -10,6 +10,7 @@ import { ensureModels, home } from "./models.ts";
 import { generate, requestSchema, type Writer } from "./retakes.ts";
 import { modelGroups } from "./vision.ts";
 import { workbench } from "./web.ts";
+import { EvidenceCache } from "./evidence-cache.ts";
 
 export const name = "takecheck";
 export const inject = ["tools", "jobs", "fs"];
@@ -94,6 +95,7 @@ export function apply(ctx: Context) {
     if (recent.size > 12) recent.delete(recent.keys().next().value!);
   }
   const ui = workbench(writer);
+  const cache = process.env.TAKECHECK_CACHE === "0" ? undefined : new EvidenceCache();
   let connected = false;
   ctx.inject(["webServer"], (scope) =>
     scope.effect(() => {
@@ -175,7 +177,7 @@ export function apply(ctx: Context) {
                   result: JSON.stringify(status),
                 };
               }
-              const report = await compare(batch.clips, batch.options, ctl.signal, progress);
+              const report = await compare(batch.clips, batch.options, ctl.signal, progress, cache);
               if ("aiRetakes" in parsed && parsed.aiRetakes) {
                 for (const take of report.takes)
                   if (take.issues.length) {

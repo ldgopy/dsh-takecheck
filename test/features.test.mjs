@@ -163,10 +163,18 @@ test(
       "lib/inputs.js",
       "lib/ranking.js",
       "lib/scheduler.js",
+      "lib/evidence-cache.js",
+      "lib/speech-batch.js",
+      "lib/vision-frame.js",
       "lib/vision-worker.js",
       "lib/ort/ort.node.min.mjs",
       "lib/ort/ort-wasm-simd-threaded.mjs",
       "lib/ort/ort-wasm-simd-threaded.wasm",
+      "lib/ort/native/package.json",
+      "lib/ort/native/dist/index.js",
+      "lib/ort/native/bin/napi-v6/win32/x64/onnxruntime.dll",
+      "lib/ort/native/bin/napi-v6/linux/x64/libonnxruntime.so.1",
+      "lib/ort/native/bin/napi-v6/darwin/arm64/libonnxruntime.1.25.1.dylib",
       "ui/app.js",
       "ui/client.js",
       "ui/index.html",
@@ -177,7 +185,9 @@ test(
       "third-party/onnxruntime/LICENSE",
     ])
       assert.ok(files.has(file), file);
+    for (const arch of ["win32/x64", "linux/x64", "darwin/arm64"])
+      assert.ok(files.has(`lib/ort/native/bin/napi-v6/${arch}/onnxruntime_binding.node`));
     for (const file of files)
-      assert.doesNotMatch(file, /^\.tmp\/|^test\/|^src\/|\.onnx$|\.env$|ort\.wasm\.bundle/);
+      assert.doesNotMatch(file, /^\.tmp\/|^test\/|^src\/|\.onnx$|\.env$|ort\.wasm\.bundle|DirectML|cuda/i);
   },
 );

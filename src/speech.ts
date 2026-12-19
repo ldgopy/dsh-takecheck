@@ -3,17 +3,33 @@ import { availableParallelism } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { models } from "./models.ts";
-import { pcm } from "./media.ts";
-import { round, type Segment } from "./dialogue.ts";
+import { pcm, round } from "./media.ts";
+import type { Segment } from "./dialogue.ts";
 
 const { OfflineRecognizer, Vad } = createRequire(import.meta.url)("sherpa-onnx-node");
+let recognizer: ReturnType<typeof loadRecognizer>;
 if (process.argv[2] === "--check") {
   if (!OfflineRecognizer || !Vad) throw Error("Sherpa unavailable");
   process.stdout.write("ready");
+} else if (process.send) {
+  // The parent serializes requests. Only the recognizer is shared. VAD
+  // state, PCM, streams and timestamps always belong to one clip.
+  process.on("message", async (file: string) => {
+    try {
+      const json = JSON.stringify(await transcribe(file));
+      if (Buffer.byteLength(json) > 2000000) throw Error("解码输出超限，请裁短视频");
+      process.send!({ json });
+    } catch (error) {
+      process.send!({ error: String(error).slice(-500) });
+    }
+  });
 } else {
-  const sampleRate = 16000;
-  const rec = new OfflineRecognizer({
-    featConfig: { sampleRate, featureDim: 80 },
+  process.stdout.write(JSON.stringify(await transcribe(process.argv[2])));
+}
+
+function loadRecognizer() {
+  return OfflineRecognizer.createAsync({
+    featConfig: { sampleRate: 16000, featureDim: 80 },
     modelConfig: {
       senseVoice: { model: join(models, "senseVoice.onnx"), language: "zh", useInverseTextNormalization: 0 },
       tokens: join(models, "tokens.txt"),
@@ -21,6 +37,13 @@ if (process.argv[2] === "--check") {
       provider: "cpu",
     },
   });
+}
+async function transcribe(file: string) {
+  const sampleRate = 16000;
+  const [rec, { data }] = await Promise.all([
+    (recognizer ??= loadRecognizer()),
+    pcm(file, AbortSignal.timeout(120000)),
+  ]);
   const vad = new Vad(
     {
       sampleRate,
@@ -37,7 +60,6 @@ if (process.argv[2] === "--check") {
     },
     60,
   );
-  const { data } = await pcm(process.argv[2], AbortSignal.timeout(120000));
   const samples = new Float32Array(data.buffer, data.byteOffset, data.length / 4),
     result: Segment[] = [];
   for (let i = 0; i < samples.length; i += 512) {
@@ -76,5 +98,5 @@ if (process.argv[2] === "--check") {
       });
     }
   }
-  process.stdout.write(JSON.stringify(result));
+  return result;
 }

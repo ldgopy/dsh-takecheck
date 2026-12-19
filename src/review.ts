@@ -1,6 +1,8 @@
 import { best } from "./ranking.ts";
 export { best, priority } from "./ranking.ts";
-import { clipQueue, together, visionQueue } from "./scheduler.ts";
+import { clipQueue, together } from "./scheduler.ts";
+import { EvidenceCache, fileKey } from "./evidence-cache.ts";
+import { speech, SpeechBatch } from "./speech-batch.ts";
 import { readFileSync } from "node:fs";
 import { join, basename, extname } from "node:path";
 import { visualOptions, visualReview, resources, matchOCR, validateVisual } from "./vision.ts";
@@ -11,7 +13,6 @@ import { differences, parseSrt, type Segment } from "./dialogue.ts";
 import { probe, run, scan, ffmpeg, ffprobe } from "./media.ts";
 import { ensureModels, present, modelBytes } from "./models.ts";
 
-const speech = join(import.meta.dirname, "speech.js");
 export const example = join(import.meta.dirname, "..", "examples");
 export const version = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"))
   .version as string;
@@ -58,20 +59,25 @@ export function demo() {
     })),
   };
 }
-export function inspect(clip: Clip, opts: Options, signal: AbortSignal) {
-  return clipQueue.run(signal, () => inspectClip(clip, opts, signal));
+type ReviewContext = { cache?: EvidenceCache; batch?: SpeechBatch; uploadHash?: string };
+export function inspect(clip: Clip, opts: Options, signal: AbortSignal, ctx: ReviewContext = {}) {
+  return clipQueue.run(signal, () => inspectClip(clip, opts, signal, ctx));
 }
 
-async function transcribe(file: string, signal: AbortSignal) {
+async function transcribe(file: string, signal: AbortSignal, batch?: SpeechBatch, cached?: Segment[]) {
   await ensureModels(signal);
+  if (cached) return cached;
+  if (batch) return batch.run(file, signal);
   const { data } = await run(process.execPath, [speech, file], signal, 2000000, 600000);
   return JSON.parse(data.toString()) as Segment[];
 }
 
-async function inspectClip(clip: Clip, opts: Options, signal: AbortSignal) {
+async function inspectClip(clip: Clip, opts: Options, signal: AbortSignal, ctx: ReviewContext) {
   const { file, srt } = clip;
   if (!filePattern.test(file)) throw Error("不支持的视频扩展名 " + extname(file));
-  const info = await probe(file, signal);
+  const key = ctx.cache && (ctx.uploadHash ? "upload:" + ctx.uploadHash : await fileKey(file));
+  const cached = key ? ctx.cache?.get(key) : undefined;
+  const info = cached?.info ?? (await probe(file, signal));
   const drama = clip.drama ? readDrama(clip.drama, info.duration) : undefined;
   const script = opts.script?.trim() || drama?.script;
   const subs = srt !== undefined ? parseSrt(srt) : drama?.captions.length ? drama.captions : undefined;
@@ -81,10 +87,23 @@ async function inspectClip(clip: Clip, opts: Options, signal: AbortSignal) {
   validateVisual(opts, info.duration);
   const visualEnabled = opts.person || opts.product || opts.ocr;
   const [issues, transcript, visual] = await together(signal, [
-    (s) => scan(file, info, s),
-    async (s) => (listen && info.audio ? transcribe(file, s) : undefined),
-    async (s) => (visualEnabled ? visionQueue.run(s, () => visualReview(file, info, opts, s)) : undefined),
+    async (s) => cached?.issues ?? scan(file, info, s, !!visualEnabled || (listen && info.audio)),
+    async (s) =>
+      listen && info.audio
+        ? transcribe(file, s, info.duration <= 30 ? ctx.batch : undefined, cached?.transcript)
+        : undefined,
+    async (s) => (visualEnabled ? visualReview(file, info, opts, s, cached?.visual) : undefined),
   ] as const);
+  if (key && ctx.cache) {
+    if (!ctx.uploadHash && key !== (await fileKey(file))) throw Error("审片期间原文件已改变，请重新审片");
+    signal.throwIfAborted();
+    ctx.cache.put(key, {
+      info,
+      issues,
+      transcript: transcript ?? cached?.transcript,
+      visual: visual ?? cached?.visual,
+    });
+  }
   const checks = ["video", "audio"];
   if (subs) {
     const overrun = subs.find((c) => c.end > info.duration + 0.25);
@@ -166,18 +185,24 @@ export async function compare(
   opts: Options,
   signal: AbortSignal,
   progress: (s: string) => void = () => {},
+  cache?: EvidenceCache,
 ) {
   if (!clips.length || clips.length > 12) throw Error("每批 1–12 条视频");
   let completed = 0;
   progress("审片 0/" + clips.length);
-  const takes = await together(
-    signal,
-    clips.map((clip) => async (s: AbortSignal) => {
-      const take = await inspect(clip, opts, s);
-      s.throwIfAborted();
-      progress("审片 " + ++completed + "/" + clips.length + " · " + basename(clip.file));
-      return take;
-    }),
-  );
-  return { version, script: opts.script || takes[0]?.drama?.script, takes, preferred: best(takes) };
+  const batch = clips.length > 1 ? new SpeechBatch() : undefined;
+  try {
+    const takes = await together(
+      signal,
+      clips.map((clip) => async (s: AbortSignal) => {
+        const take = await inspect(clip, opts, s, { cache, batch });
+        s.throwIfAborted();
+        progress("审片 " + ++completed + "/" + clips.length + " · " + basename(clip.file));
+        return take;
+      }),
+    );
+    return { version, script: opts.script || takes[0]?.drama?.script, takes, preferred: best(takes) };
+  } finally {
+    await batch?.close();
+  }
 }

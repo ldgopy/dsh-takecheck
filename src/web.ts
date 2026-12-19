@@ -5,7 +5,9 @@ import { dirname, extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { batchWidth } from "./scheduler.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { EvidenceCache } from "./evidence-cache.ts";
+import { SpeechBatch } from "./speech-batch.ts";
 import { generate, requestSchema, type Writer } from "./retakes.ts";
 import type { Issue } from "./dialogue.ts";
 import { sidecars } from "./drama.ts";
@@ -60,7 +62,12 @@ const assets = new Map(
 function send(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(value));
 }
-async function receive(req: IncomingMessage, signal: AbortSignal) {
+async function receive(
+  req: IncomingMessage,
+  signal: AbortSignal,
+  cache: EvidenceCache | undefined,
+  batch: SpeechBatch,
+) {
   const bytes = Number(req.headers["content-length"]);
   if (!(bytes > 0 && bytes <= maxBytes + 2500000)) throw Error("单个文件上限为 512 MiB");
   const iterator = req.iterator({ destroyOnReturn: false });
@@ -85,11 +92,13 @@ async function receive(req: IncomingMessage, signal: AbortSignal) {
       dir = await mkdtemp(join(root, "takecheck-"));
     const file = join(dir, "video" + extname(parsed.name).toLowerCase());
     try {
+      const hash = cache && createHash("sha256");
       async function* stream() {
         let size = 0;
         for (let part = first; ; ) {
           size += part.length;
           if (size > maxBytes) throw Error("文件过大");
+          hash?.update(part);
           yield part;
           const next = await iterator.next();
           if (next.done) break;
@@ -101,6 +110,7 @@ async function receive(req: IncomingMessage, signal: AbortSignal) {
         { file, srt: parsed.srt, label: parsed.name, drama: parsed.drama },
         parsed.options,
         signal,
+        { cache, batch, uploadHash: hash?.digest("hex") },
       );
     } finally {
       if (dirname(dir) === root && dir.startsWith(join(root, "takecheck-")))
@@ -128,6 +138,8 @@ async function streamVideo(req: IncomingMessage, res: ServerResponse, file: stri
 }
 
 export function workbench(writer?: Writer) {
+  const cache = process.env.TAKECHECK_CACHE === "0" ? undefined : new EvidenceCache();
+  const batch = new SpeechBatch();
   const issued = new Map<string, Issue[]>();
   function publish<T extends { issues: Issue[] }>(take: T) {
     const reviewId = randomUUID();
@@ -209,9 +221,9 @@ export function workbench(writer?: Writer) {
             if (uploads >= batchWidth) return send(res, 409, { error: "工作台的审片队列已满，请稍后重试" });
             uploads++;
             try {
-              return send(res, 200, publish(await receive(req, signal)));
+              return send(res, 200, publish(await receive(req, signal, cache, batch)));
             } finally {
-              uploads--;
+              if (--uploads === 0) await batch.close();
             }
           }
           if (busy) return send(res, 409, { error: "工作台正在检查其他素材，请稍后重试" });

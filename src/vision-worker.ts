@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { round, type Issue } from "./dialogue.ts";
-import { ffmpeg, input, run } from "./media.ts";
-import { singleFace, cosine, feature, image, closeModels, subtitles, type Frame } from "./vision-kernel.ts";
+import type { Issue } from "./dialogue.ts";
+import { ffmpeg, input, round, run } from "./media.ts";
+import { backend, cosine, type Frame } from "./vision-kernel.ts";
+import { framePool, type Features } from "./vision-frame.ts";
 import type { VisionInput, Evidence } from "./vision.ts";
 
 // One short-lived process owns the inference sessions and reference vectors.
@@ -17,6 +18,11 @@ const interval = Math.min(info.duration, Math.max(0.6, info.duration / 180));
 const scale = "scale=" + width + ":" + height;
 const raw = ["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"];
 const base = ["-nostdin", "-v", "error", "-threads", "2"];
+const pool = framePool(opts, Math.ceil(info.duration / interval));
+// Frames are immutable once handed to inference. Share just the pixels,
+// avoiding a second full-frame copy when dispatching to another thread.
+const allocate = () =>
+  pool.width > 1 ? Buffer.from(new SharedArrayBuffer(bytes)) : Buffer.allocUnsafe(bytes);
 async function* streamFrames() {
   const proc = spawn(
     ffmpeg,
@@ -40,7 +46,7 @@ async function* streamFrames() {
     proc.once("error", (err) => resolve(err.message));
     proc.once("close", (code) => resolve(code === 0 ? "" : log || "视频抽帧异常"));
   });
-  let pixels = Buffer.allocUnsafe(bytes),
+  let pixels = allocate(),
     off = 0;
   try {
     for await (const chunk of proc.stdout) {
@@ -53,7 +59,7 @@ async function* streamFrames() {
         if (off === bytes) {
           yield { pixels, width, height };
           off = 0;
-          pixels = Buffer.allocUnsafe(bytes);
+          pixels = allocate();
         }
       }
     }
@@ -65,6 +71,7 @@ async function* streamFrames() {
 }
 const counters = () => ({ eligible: 0, skipped: 0, compared: 0 });
 const vision: Evidence = {
+  backend,
   samples: 0,
   interval: round(interval),
   ocr: [],
@@ -75,46 +82,17 @@ const vision: Evidence = {
 };
 const issues: Issue[] = [];
 const refs: Partial<Record<"person" | "product", Float32Array>> = {};
-async function item(frame: Frame) {
-  const [x, y, w, h] = opts.productRegion ?? [0.15, 0.15, 0.7, 0.7];
-  const crop = {
-    left: Math.floor(x * width),
-    top: Math.floor(y * height),
-    width: Math.floor(w * width),
-    height: Math.floor(h * height),
-  };
-  const tile = image(frame).extract(crop);
-  const thumb = await tile.clone().resize(16, 16).greyscale().raw().toBuffer();
-  const avg = thumb.reduce((s, v) => s + v, 0) / thumb.length;
-  if (thumb.reduce((s, v) => s + Math.abs(v - avg), 0) / thumb.length < 5) return;
-  return feature(tile);
-}
 let faceAngle: string | undefined;
-async function person(frame: Frame) {
-  const face = await singleFace(frame, faceAngle);
-  if (!face) return;
-  faceAngle = face.angle;
-  return face.vector;
-}
-// Do not lower the sampling rate. Reuse only byte-for-byte identical consecutive frames.
-let previous:
-  | {
-      pixels: Buffer;
-      person?: Float32Array;
-      product?: Float32Array;
-      lines?: Awaited<ReturnType<typeof subtitles>>;
-    }
-  | undefined;
-async function analyze(frame: Frame, at: number, referenceOnly = false) {
-  const repeat = previous?.pixels.equals(frame.pixels);
-  const current: NonNullable<typeof previous> = repeat ? previous! : { pixels: frame.pixels };
-  previous = current;
+function analyze({ face, product, lines }: Features, at: number, referenceOnly = false) {
+  // Only ordered results may choose the reference and its pose. Early
+  // in-flight frames may have been extracted before this pose was known.
+  if (face) faceAngle ??= face.angle;
+  const person = face?.angle === faceAngle ? face?.vector : undefined;
   const scores: Evidence["scores"][number] = { at };
   for (const kind of ["person", "product"] as const) {
     const counter = vision[kind];
     if (!counter) continue;
-    if (!repeat) current[kind] = kind === "person" ? await person(frame) : await item(frame);
-    const vector = current[kind];
+    const vector = kind === "person" ? person : product;
     if (!vector) {
       if (referenceOnly)
         throw Error(
@@ -138,8 +116,6 @@ async function analyze(frame: Frame, at: number, referenceOnly = false) {
   }
   if (referenceOnly) return;
   vision.scores.push(scores);
-  if (!opts.ocr) return;
-  const lines = (current.lines ??= await subtitles(frame, opts.ocrTop ?? 0.68));
   if (!lines.length) return;
   const text = lines.map((l) => l.text).join(" ");
   const confidence = Math.min(...lines.map((l) => l.confidence));
@@ -202,11 +178,30 @@ try {
       bytes,
     );
     if (data.length !== bytes) throw Error("未能读取参考帧");
-    await analyze({ pixels: data, width, height }, opts.referenceAt, true);
+    analyze(
+      await pool.run(0, { frame: { pixels: data, width, height }, reference: true }),
+      opts.referenceAt,
+      true,
+    );
+  }
+  const pending: { at: number; result: Promise<Features> }[] = [];
+  let previous: { pixels: Frame["pixels"]; result: Promise<Features> } | undefined;
+  async function commit() {
+    const { at, result } = pending.shift()!;
+    analyze(await result, at);
   }
   for await (const frame of streamFrames()) {
-    await analyze(frame, round(vision.samples++ * interval));
+    const index = vision.samples++;
+    if (!previous?.pixels.equals(frame.pixels)) {
+      const result = pool.run(index, { frame, angle: faceAngle });
+      // Observe rejection immediately even if an earlier frame is still running.
+      result.catch(() => {});
+      previous = { pixels: frame.pixels, result };
+    }
+    pending.push({ at: round(index * interval), result: previous.result });
+    if (pending.length === pool.width) await commit();
   }
+  while (pending.length) await commit();
   if (!vision.samples) throw Error("未提取到可用视频帧");
   if (opts.ocr && !vision.ocr.length) {
     vision.notices.push("下半画面未读到稳定字幕。请核实字幕位置、清晰度和显示时长。");
@@ -219,5 +214,5 @@ try {
   console.error(e instanceof Error ? e.message : e);
   process.exitCode = 1;
 } finally {
-  await closeModels();
+  await pool.close();
 }

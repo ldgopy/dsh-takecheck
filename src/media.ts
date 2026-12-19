@@ -1,8 +1,13 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
-import { round, type Issue } from "./dialogue.ts";
+import { parallel } from "./scheduler.ts";
+import type { Issue } from "./dialogue.ts";
+
+// Shared by the media subprocesses without loading the Mandarin dictionary.
+export const round = (n: number) => Math.round(n * 1000) / 1000;
 
 function binary(name: "ffprobe" | "ffmpeg") {
   const custom = process.env["TAKECHECK_" + name.toUpperCase()];
@@ -151,7 +156,14 @@ export function events(log: string, info: MediaInfo) {
   );
 }
 
-export async function scan(file: string, info: MediaInfo, signal: AbortSignal) {
+export async function scan(file: string, info: MediaInfo, signal: AbortSignal, withInference = false) {
+  // When no models compete for CPU, give the decoder more cores. Bound
+  // frame-thread memory on large videos and reserve room for a second clip.
+  const pixels = info.width * info.height;
+  const threads =
+    parallel && !withInference && pixels <= 4096 * 2160
+      ? Math.min(pixels >= 1280 * 720 ? 6 : 4, Math.floor(availableParallelism() / 3))
+      : 2;
   const { log } = await run(
     ffmpeg,
     [
@@ -160,7 +172,7 @@ export async function scan(file: string, info: MediaInfo, signal: AbortSignal) {
       "-nostdin",
       "-xerror",
       "-threads",
-      "2",
+      String(threads),
       "-filter_threads",
       "2",
       ...input(file),

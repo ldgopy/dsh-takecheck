@@ -6,7 +6,7 @@ import { compare, demo, best, inspect } from "../lib/review.js";
 import { workbench } from "../lib/web.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const cue = (text, start = 1, end = 3) => ({ text, start, end });
@@ -112,6 +112,25 @@ test("authenticated-only route, range playback, bad uploads and cleanup", async 
     assert.equal(response.status, 400);
     assert.deepEqual(temp(), initial);
     const d = demo();
+    const upload = async (file, srt) => {
+      const header = JSON.stringify({ name: "same-name.mp4", options: d.options, srt });
+      const res = await fetch(base + "/inspect", {
+        method: "POST",
+        headers: { "X-Takecheck": "1" },
+        body: Buffer.concat([Buffer.from(header + "\n"), readFileSync(file)]),
+      });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    const [a, b] = d.clips;
+    const original = await upload(a.file, a.srt);
+    const corrected = await upload(a.file, b.srt);
+    const replaced = await upload(b.file, b.srt);
+    assert.notEqual(original.reviewId, corrected.reviewId);
+    assert.equal(original.issues[0].kind, "number");
+    assert.deepEqual(corrected.issues.map((i) => i.kind), ["freeze", "silence", "black"]);
+    assert.deepEqual(replaced.issues.map((i) => i.kind), ["silence"]);
+    assert.deepEqual(temp(), initial);
     expose({ takes: [{ name: "clip.mp4" }] }, d.clips);
     const latest = await (await fetch(base + "/latest")).json();
     const url = new URL(latest.takes[0].url, base);

@@ -1,4 +1,6 @@
 import { pinyin } from "pinyin-pro";
+import { round } from "./media.ts";
+export { round };
 
 export type Segment = { start: number; end: number; text: string; times?: number[] };
 export type Source = "speech" | "subtitles" | "video" | "audio" | "ocr" | "person" | "product";
@@ -33,7 +35,6 @@ export type Issue = {
   context?: string;
   priority: "high" | "review";
 };
-export const round = (n: number) => Math.round(n * 1000) / 1000;
 
 export function parseSrt(input: string): Segment[] {
   const lines = input
@@ -93,12 +94,11 @@ function numeral(raw: string) {
 }
 
 type Token = { raw: string; key: string; sound: string; number: boolean; start: number; end: number };
-function tokenize(cues: Segment[], names: string[]) {
+function tokenize(cues: Segment[], names: string[], sound: Map<string, string>) {
   const tokens: Token[] = [];
   const n = "[0-9零〇一二两三四五六七八九十百千万亿]+";
   const d = "[0-9零〇一二两三四五六七八九]";
   const number = new RegExp("^([负-]?)(" + n + ")(?:[.点](" + d + "+))?(?:[ \\t]*(元|块钱?|圆))?", "u");
-  const sound = new Map<string, string>();
   for (const cue of cues) {
     const normalized = cue.text.normalize("NFKC").toLowerCase();
     // Removing a thousands separator must not shift every later word in the audio.
@@ -162,6 +162,49 @@ function tokenize(cues: Segment[], names: string[]) {
   return tokens;
 }
 
+// An alignment that strays k columns beyond the two endpoint diagonals
+// needs at least k extra insertions AND k extra deletions (4k in cost).
+// Expand until even a tie outside the band is impossible. This preserves
+// the dense algorithm's tie-breaking, including repeated words and cue times.
+function align(a: Token[], b: Token[]) {
+  const n = a.length,
+    m = b.length;
+  const delta = n - m;
+  const prev = new Uint16Array(m + 2),
+    curr = new Uint16Array(m + 2);
+  for (let slack = 8; ; slack *= 4) {
+    const left = Math.max(delta, 0) + slack,
+      right = Math.max(-delta, 0) + slack;
+    const stride = Math.min(m + 1, left + right + 1);
+    const path = new Uint8Array((n + 1) * stride);
+    let above = prev,
+      row = curr;
+    for (let j = 0; j <= Math.min(m, right); j++) above[j] = j * 2;
+    const unreachable = 30000;
+    for (let i = 1; i <= n; i++) {
+      const low = Math.max(0, i - left),
+        high = Math.min(m, i + right);
+      const offset = i * stride - low,
+        x = a[i - 1];
+      if (!low) row[0] = i * 2;
+      else row[low - 1] = unreachable;
+      if (i + right <= m) above[high] = unreachable;
+      for (let j = Math.max(1, low); j <= high; j++) {
+        const y = b[j - 1];
+        const diag = above[j - 1] + (x.key === y.key ? 0 : x.sound === y.sound ? 1 : 2);
+        const skip = above[j] + 2,
+          add = row[j - 1] + 2;
+        const best = Math.min(diag, skip, add);
+        row[j] = best;
+        path[offset + j] = best === diag ? 0 : best === skip ? 1 : 2;
+      }
+      [above, row] = [row, above];
+    }
+    if (above[m] < 2 * Math.abs(delta) + 4 * (slack + 1))
+      return (i: number, j: number) => path[i * stride + j - Math.max(0, i - left)];
+  }
+}
+
 export function differences(
   script: string,
   cues: Segment[],
@@ -172,32 +215,15 @@ export function differences(
     .map((s) => s.trim().normalize("NFKC").toLowerCase())
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
-  const a = tokenize([{ start: 0, end: 0, text: script }], keys),
-    b = tokenize(cues, keys);
+  const sound = new Map<string, string>();
+  const a = tokenize([{ start: 0, end: 0, text: script }], keys, sound),
+    b = tokenize(cues, keys, sound);
   if (!a.length) throw Error("原稿没有有效的台词");
   if (a.length === b.length && a.every((t, i) => t.key === b[i].key)) return [];
-  // Global alignment across cues. Retain directions, but only two rows of edit costs.
-  const width = b.length + 1,
-    path = new Uint8Array((a.length + 1) * width);
-  let prev = Uint16Array.from({ length: width }, (_, j) => j * 2),
-    curr = new Uint16Array(width);
-  for (let i = 1; i <= a.length; i++) {
-    curr[0] = i * 2;
-    for (let j = 1; j <= b.length; j++) {
-      const x = a[i - 1],
-        y = b[j - 1];
-      const diag = prev[j - 1] + (x.key === y.key ? 0 : x.sound === y.sound ? 1 : 2);
-      const skip = prev[j] + 2,
-        add = curr[j - 1] + 2;
-      const best = Math.min(diag, skip, add);
-      curr[j] = best;
-      path[i * width + j] = best === diag ? 0 : best === skip ? 1 : 2;
-    }
-    [curr, prev] = [prev, curr];
-  }
+  const direction = align(a, b);
   const edits: { i: number; j: number; takeA: boolean; takeB: boolean }[] = [];
   for (let i = a.length, j = b.length; i || j; ) {
-    const op = !i ? 2 : !j ? 1 : path[i * width + j];
+    const op = !i ? 2 : !j ? 1 : direction(i, j);
     if (op !== 2) i--;
     if (op !== 1) j--;
     edits.push({ i, j, takeA: op !== 2, takeB: op !== 1 });

@@ -1,6 +1,6 @@
 {
   "name": "dsh-takecheck",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "AI 审片师 · Compare Mandarin speech, burned-in subtitles, character and product continuity. Draft retake prompts and review Short Drama exports in DeepSeek Harness.",
   "type": "module",
   "license": "Apache-2.0",
@@ -59,10 +59,11 @@
     "lib/ort/ort.node.min.mjs",
     "lib/ort/ort-wasm-simd-threaded.mjs",
     "lib/ort/ort-wasm-simd-threaded.wasm",
+    "lib/ort/native/",
     "third-party/onnxruntime/"
   ],
   "scripts": {
-    "build": "tsc && node scripts/wasm.mjs",
+    "build": "tsc && node scripts/runtime.mjs",
     "typecheck": "tsc --noEmit",
     "prepack": "npm run build",
     "test": "npm run build && node --test test/*.test.mjs",
@@ -87,8 +88,14 @@
   },
   "devDependencies": {
     "@types/node": "24.19.5",
+    "onnxruntime-node": "1.25.1",
+    "onnxruntime-web": "1.25.1",
     "playwright-core": "1.66.1",
-    "typescript": "5.9.3",
-    "onnxruntime-web": "1.25.1"
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "onnxruntime-node": {
+      "adm-zip": "0.6.1"
+    }
   }
 }
