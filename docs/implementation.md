@@ -17,12 +17,12 @@
 - `src/index.ts` 注册工具、启动后台作业并写入报告。`src/host.ts` 声明宿主接口。`src/inputs.ts` 校验路径、访问权限、字幕与短剧输入。
 - `src/scheduler.ts` 对所有对话和工作台统一限制同时审查的视频数。`src/ranking.ts` 提供聊天和浏览器共用的评分逻辑。
 - `src/review.ts` 串联审片流程，区分证据来源。`src/evidence-cache.ts` 只保存原始分析结果，重新审片时独立计算差异、镜号和补拍草稿。
-- `src/dialogue.ts` 处理 SRT、中文数字、专名、同音提示和文本对齐。稿件和实读字符数有上限，编辑路径用字节数组保存。
+- `src/dialogue.ts` 处理 SRT、中文数字、专名、同音提示和文本对齐。同块命中多类高优先级问题时按类别拆成多条，避免金额差异掩盖相邻的否定词。稿件和实读字符数有上限，编辑路径用字节数组保存。
 - `src/media.ts` 负责媒体子进程、格式、超时、解码上限和时间段整理。
 - `src/models.ts` 负责下载和校验。`src/speech-batch.ts` 管理短片批次的子进程，`src/speech.ts` 隔离加载识别器。只在明确执行准备工具时联网下载模型。
 - `src/vision.ts` 校验选区和参考时间。`vision-worker.ts` 抽帧并按时间合并结果，`vision-frame.ts` 分发帧，`vision-kernel.ts` 使用原生 CPU 或 WASM 推理。`vision-batch.ts` 让同批视频共用一个推理进程和已加载的模型，进程在空闲 5 分钟后回收。
 - `src/drama.ts` 只读取剪辑时间、镜号和台词，按短剧导出约定换算 24 fps 时间。`src/retakes.ts` 提供逐条本地草稿和按需调用的 Harness 默认模型。
-- `src/web.ts` 和 `ui/` 提供认证路由、播放器、问题卡片、导入和导出。预览链接不接受任意磁盘路径。
+- `src/web.ts` 和 `ui/` 提供认证路由、播放器、问题卡片、导入、导出和历史报告列表。预览链接与报告名都不接受任意磁盘路径。
 
 ## 性能验证
 

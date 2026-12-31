@@ -69,6 +69,8 @@ export function parseSrt(input: string): Segment[] {
 }
 
 const digits = "零一二三四五六七八九";
+// Every character that reverses or cancels the sentence when it appears or goes missing.
+const negation = /[不没无非勿未别禁莫甭毋弗否]/;
 function numeral(raw: string) {
   const s = raw.replace(/[零〇一二两三四五六七八九]/g, (x) =>
     String(digits.indexOf(x === "两" ? "二" : x === "〇" ? "零" : x)),
@@ -199,7 +201,12 @@ function align(a: Token[], b: Token[]) {
       if (i + right <= m) above[high] = unreachable;
       for (let j = Math.max(1, low); j <= high; j++) {
         const y = b[j - 1];
-        const diag = above[j - 1] + (x.key === y.key ? 0 : x.sound === y.sound ? 1 : 2);
+        // Pairing a number with a non-number is meaningless and hides a missing
+        // negation next to a wrong price, so it must lose every tie.
+        const diag =
+          above[j - 1] +
+          (x.key === y.key ? 0 : x.sound === y.sound ? 1 : 2) +
+          (x.number === y.number ? 0 : 1);
         const skip = above[j] + 2,
           add = row[j - 1] + 2;
         const best = Math.min(diag, skip, add);
@@ -236,17 +243,27 @@ export function differences(
     if (op !== 1) j--;
     edits.push({ i, j, takeA: op !== 2, takeB: op !== 1 });
   }
+  type Edit = (typeof edits)[number];
+  // A block that holds two high-priority concerns would label only one of them,
+  // so a missing 不 next to a wrong price must not be reported as a price alone.
+  function concern(edit: Edit) {
+    const tokens = [edit.takeA ? a[edit.i] : undefined, edit.takeB ? b[edit.j] : undefined];
+    if (tokens.some((t) => t?.number)) return "number";
+    if (tokens.some((t) => t && negation.test(t.raw))) return "negative";
+    if (tokens.some((t) => t && keys.includes(t.raw))) return "keyword";
+    return "";
+  }
   const issues: Issue[] = [];
-  let first = -1,
-    anchor = 0,
-    expected: Token[] = [],
-    actual: Token[] = [];
-  function flush() {
-    if (first < 0) return;
+  let group: Edit[] = [];
+  function emit(run: Edit[]) {
+    const expected = run.filter((e) => e.takeA).map((e) => a[e.i]);
+    const actual = run.filter((e) => e.takeB).map((e) => b[e.j]);
+    const first = run[0].i,
+      anchor = run[0].j;
     const left = expected.map((t) => t.raw).join(""),
       right = actual.map((t) => t.raw).join("");
     const hasNumber = [...expected, ...actual].some((t) => t.number);
-    const negative = /[不没无非勿未别禁]/.test(left + right);
+    const negative = negation.test(left + right);
     const named = [...expected, ...actual].some((t) => keys.includes(t.raw));
     const homophone =
       expected.length === actual.length && expected.every((x, i) => x.sound === actual[i].sound);
@@ -277,21 +294,32 @@ export function differences(
                   ? "homophone"
                   : "change",
     });
-    first = -1;
-    expected = [];
-    actual = [];
   }
-  for (const { i, j, takeA, takeB } of edits.reverse()) {
-    if (takeA && takeB && a[i].key === b[j].key) {
+  function flush() {
+    if (!group.length) return;
+    const kinds = group.map(concern);
+    if (new Set(kinds.filter(Boolean)).size < 2) emit(group);
+    else {
+      let run: Edit[] = [],
+        kind = "";
+      for (const [n, edit] of group.entries()) {
+        if (kinds[n] && kinds[n] !== kind && run.length) {
+          emit(run);
+          run = [];
+        }
+        if (kinds[n]) kind = kinds[n];
+        run.push(edit);
+      }
+      if (run.length) emit(run);
+    }
+    group = [];
+  }
+  for (const edit of edits.reverse()) {
+    if (edit.takeA && edit.takeB && a[edit.i].key === b[edit.j].key) {
       flush();
       continue;
     }
-    if (first < 0) {
-      first = i;
-      anchor = j;
-    }
-    if (takeA) expected.push(a[i]);
-    if (takeB) actual.push(b[j]);
+    group.push(edit);
   }
   flush();
   return issues;

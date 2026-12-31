@@ -10,7 +10,11 @@ import { execFileSync } from "node:child_process";
 import type { IncomingMessage } from "node:http";
 
 // Only model requests use this agent. Never change networking for other Harness plugins.
-function modelAgent() {
+// The Windows registry lookup blocks the host, so read it once per environment.
+let proxyMemo: { key: string; value: string | undefined } | undefined;
+function systemProxy() {
+  const key = (process.env.HTTPS_PROXY || "") + "\u0000" + (process.env.https_proxy || "");
+  if (proxyMemo?.key === key) return proxyMemo.value;
   let HTTPS_PROXY = process.env.HTTPS_PROXY || process.env.https_proxy;
   if (!HTTPS_PROXY && process.platform === "win32") {
     try {
@@ -30,7 +34,13 @@ function modelAgent() {
       /* No static proxy configured. */
     }
   }
-  return new Agent({ proxyEnv: { HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY || process.env.no_proxy } });
+  proxyMemo = { key, value: HTTPS_PROXY };
+  return HTTPS_PROXY;
+}
+function modelAgent() {
+  return new Agent({
+    proxyEnv: { HTTPS_PROXY: systemProxy(), NO_PROXY: process.env.NO_PROXY || process.env.no_proxy },
+  });
 }
 async function request(
   url: URL,
@@ -131,10 +141,12 @@ export const groups = {
 } as const;
 export type Group = keyof typeof groups;
 export const modelBytes = items.reduce((n, x) => n + x[1], 0);
-export function present(group: Group = "speech") {
-  return groups[group].every(
-    ([file, size]) => statSync(join(models, file), { throwIfNoEntry: false })?.size === size,
-  );
+// Status must not claim a model is usable when only its size matches. The
+// digest is cached per file stamp, so repeat calls stay cheap.
+export async function modelsReady(group: Group, signal: AbortSignal) {
+  for (const [file, size, sha] of groups[group])
+    if (!(await valid(join(models, file), size, sha, signal))) return false;
+  return true;
 }
 const verified = new Map<string, string>();
 async function valid(file: string, size: number, sha: string, signal: AbortSignal) {

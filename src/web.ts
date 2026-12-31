@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream, readFileSync, statSync } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { SpeechBatch } from "./speech-batch.ts";
 import { generate, requestSchema, type Writer } from "./retakes.ts";
 import type { Issue } from "./dialogue.ts";
 import { sidecars } from "./drama.ts";
+import { home } from "./models.ts";
 import { z } from "zod";
 import { compare, demo, diagnostics, inspect, options, filePattern, type Clip } from "./review.ts";
 
@@ -28,6 +29,35 @@ const upload = z.strictObject({
   drama: sidecars.optional(),
 });
 const maxBytes = 512 * 1024 * 1024;
+// Saved reports are named by randomUUID, so a strict pattern replaces path checks.
+const reportName = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/;
+const reportBytes = 8 * 1024 * 1024;
+async function savedReports() {
+  const dir = join(home, "reports");
+  const names = (await readdir(dir).catch(() => [])).filter((n) => reportName.test(n));
+  const rows = await Promise.all(
+    names.map(async (name) => {
+      const file = join(dir, name);
+      const info = await stat(file).catch(() => undefined);
+      if (!info?.isFile() || info.size > reportBytes) return undefined;
+      try {
+        const report = JSON.parse(await readFile(file, "utf8"));
+        return {
+          name,
+          at: info.mtimeMs,
+          takes: (report.takes ?? []).map((t: { name: string; duration: number; issues?: unknown[] }) => ({
+            name: t.name,
+            duration: t.duration,
+            issues: t.issues?.length ?? 0,
+          })),
+        };
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  return rows.filter((r) => r).sort((a, b) => b!.at - a!.at).slice(0, 20);
+}
 const mime: Record<string, string> = {
   ".mp4": "video/mp4",
   ".mov": "video/quicktime",
@@ -198,6 +228,15 @@ export function workbench(writer?: Writer) {
             return;
           }
           if (path === prefix + "/latest") return send(res, 200, latest ?? null);
+          if (path === prefix + "/reports") return send(res, 200, await savedReports());
+          if (path?.startsWith(prefix + "/reports/")) {
+            const name = path.slice((prefix + "/reports/").length);
+            const file = join(home, "reports", name);
+            const info = reportName.test(name) ? await stat(file).catch(() => undefined) : undefined;
+            if (!info?.isFile() || info.size > reportBytes) return send(res, 404, { error: "未找到报告" });
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Length": info.size });
+            return void (await pipeline(createReadStream(file), res));
+          }
           if (path === prefix + "/model") return send(res, 200, { model: writer?.target()?.model });
           if (path === prefix + "/status")
             return send(res, 200, {

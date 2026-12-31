@@ -11,7 +11,7 @@ import { draft } from "./retakes.ts";
 import { z } from "zod";
 import { differences, parseSrt, type Segment } from "./dialogue.ts";
 import { probe, run, scan, ffmpeg, ffprobe } from "./media.ts";
-import { ensureModels, present, modelBytes } from "./models.ts";
+import { ensureModels, modelBytes } from "./models.ts";
 
 export const example = join(import.meta.dirname, "..", "examples");
 export const version = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"))
@@ -35,17 +35,18 @@ export async function diagnostics(signal: AbortSignal) {
       return false;
     }
   }
-  const [video, probe, native] = await Promise.all([
+  const [video, probe, native, groups] = await Promise.all([
     available(ffmpeg, ["-version"]),
     available(ffprobe, ["-version"]),
     available(process.execPath, [speech, "--check"]),
+    resources(signal),
   ]);
   return {
     version,
     mediaReady: video && probe,
     speechEngine: native,
-    modelsPresent: present(),
-    groups: resources(),
+    modelsPresent: groups.speech.present,
+    groups,
     modelBytes,
   };
 }
@@ -65,8 +66,9 @@ export function inspect(clip: Clip, opts: Options, signal: AbortSignal, ctx: Rev
 }
 
 async function transcribe(file: string, signal: AbortSignal, batch?: SpeechBatch, cached?: Segment[]) {
-  await ensureModels(signal);
+  // A recheck must not rehash a 227 MiB model when the transcript is cached.
   if (cached) return cached;
+  await ensureModels(signal);
   if (batch) return batch.run(file, signal);
   const { data } = await run(process.execPath, [speech, file], signal, 2000000, 600000);
   return JSON.parse(data.toString()) as Segment[];

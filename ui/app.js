@@ -1,7 +1,8 @@
 import { best } from "./ranking.js";
 let batchWidth = 1;
 const $ = (id) => document.getElementById(id),
-  player = $("player");
+  player = $("player"),
+  player2 = $("player2");
 const titles = {
   number: "金额或数字有差异",
   negative: "否定词有差异",
@@ -45,6 +46,8 @@ let report,
   current = 0,
   active = -1,
   filter = "all",
+  source = "all",
+  comparing = false,
   stopAt = 0,
   files = [],
   controller,
@@ -52,6 +55,11 @@ let report,
   serial = 0,
   storageKey,
   marks = {};
+const sourceGroups = {
+  dialogue: ["speech", "subtitles", "ocr"],
+  visual: ["video", "person", "product"],
+  audio: ["audio"],
+};
 const take = () => report?.takes[current];
 function stamp(n) {
   const centis = Math.round(n * 100);
@@ -61,9 +69,10 @@ function stamp(n) {
     ((centis % 6000) / 100).toFixed(2).padStart(5, "0")
   );
 }
-const action = (label, fn, cls = "") => {
+const action = (label, fn, cls = "", act = "") => {
   const el = node("button", label, cls);
   el.onclick = fn;
+  if (act) el.dataset.act = act;
   return el;
 };
 function node(tag, text, cls = "") {
@@ -110,6 +119,8 @@ async function load(data, isDemo = false, request = serial) {
   } catch {}
   for (const t of report?.takes || []) if (t.url.startsWith("blob:")) URL.revokeObjectURL(t.url);
   report = data;
+  $("compare").hidden = data.takes.length < 2;
+  setCompare(comparing && data.takes.length > 1);
   $("script").textContent = data.script || data.takes[0]?.drama?.script || "未提供原稿";
   $("total").textContent = data.takes.length;
   $("export").disabled = false;
@@ -139,6 +150,7 @@ function select(i) {
   current = i;
   active = take().issues.length ? 0 : -1;
   filter = "all";
+  source = "all";
   stopAt = 0;
   const t = take();
   $("empty").hidden = true;
@@ -146,6 +158,10 @@ function select(i) {
   player.pause();
   player.src = t.url;
   player.load();
+  if (comparing) {
+    player2.src = other().url;
+    player2.load();
+  }
   $("title").textContent = t.name;
   $("meta").textContent = t.width + " × " + t.height + "   ·   " + t.codec.toUpperCase();
   $("seek").max = t.duration;
@@ -164,6 +180,38 @@ function select(i) {
   tick();
 }
 const status = (j, i = current) => marks[i + "-" + j] || "pending";
+function visible(j) {
+  const x = take().issues[j];
+  if (filter !== "all" && status(j) !== filter) return false;
+  if (source === "all") return true;
+  if (source === "high") return x.priority === "high";
+  return sourceGroups[source].includes(x.source);
+}
+// Highlight only the differing middle so a long block stays readable.
+function edges(left, right) {
+  let head = 0;
+  while (head < left.length && head < right.length && left[head] === right[head]) head++;
+  let tail = 0;
+  while (
+    tail < left.length - head &&
+    tail < right.length - head &&
+    left[left.length - 1 - tail] === right[right.length - 1 - tail]
+  )
+    tail++;
+  return [head, tail];
+}
+function pair(text, cls, head, tail) {
+  const wrap = node("span", undefined, "pair");
+  if (!head && !tail) {
+    wrap.append(node("b", text, cls));
+    return wrap;
+  }
+  if (head) wrap.append(node("b", text.slice(0, head), cls));
+  const mid = text.slice(head, text.length - tail);
+  if (mid) wrap.append(node("mark", mid));
+  if (tail) wrap.append(node("b", text.slice(text.length - tail), cls));
+  return wrap;
+}
 function mark(j, state) {
   marks[current + "-" + j] = status(j) === state ? "pending" : state;
   try {
@@ -176,7 +224,10 @@ function mark(j, state) {
 function jump(j, listen = false) {
   const issue = take().issues[j];
   active = j;
-  if (filter !== "all" && status(j) !== filter) filter = "all";
+  if (!visible(j)) {
+    filter = "all";
+    source = "all";
+  }
   player.pause();
   stopAt = 0;
   player.currentTime = Math.max(0, issue.start - (listen ? 1.25 : 0));
@@ -191,6 +242,10 @@ function jump(j, listen = false) {
 function draw() {
   const t = take(),
     issues = t.issues;
+  // Rebuilding the list drops the focused button, so remember and restore it.
+  const held = document.activeElement;
+  const heldCard = held?.closest?.("#issues .issue");
+  const focusId = heldCard && held?.dataset?.act ? heldCard.id + "|" + held.dataset.act : "";
   $("issuesTotal").textContent = issues.length;
   $("prompts").disabled = !issues.some((_, j) => status(j) !== "ignored");
   $("done").textContent =
@@ -199,13 +254,15 @@ function draw() {
   $("tracks").replaceChildren();
   for (const el of document.querySelectorAll("[data-filter]"))
     el.classList.toggle("selected", el.dataset.filter === filter);
+  for (const el of document.querySelectorAll("[data-source]"))
+    el.classList.toggle("selected", el.dataset.source === source);
   $("ruler").replaceChildren(
     ...[0, 1, 2, 3, 4].map((i) => node("span", stamp((t.duration * i) / 4).slice(0, 5))),
   );
   for (const [label, group] of [
-    ["对白", ["speech", "subtitles", "ocr"]],
-    ["画面", ["video", "person", "product"]],
-    ["音轨", ["audio"]],
+    ["对白", sourceGroups.dialogue],
+    ["画面", sourceGroups.visual],
+    ["音轨", sourceGroups.audio],
   ]) {
     const row = node("div", undefined, "track"),
       rail = node("div", undefined, "rail");
@@ -218,15 +275,15 @@ function draw() {
       el.setAttribute("aria-label", el.title);
       el.style.left = Math.min(99, (100 * x.start) / t.duration) + "%";
       el.style.width = ((x.end - x.start) * 100) / t.duration + "%";
-      if (status(j) === "ignored") el.style.opacity = 0.35;
+      if (status(j) === "ignored" || !visible(j)) el.style.opacity = 0.35;
       rail.append(el);
     });
   }
   issues.forEach((x, j) => {
-    if (filter !== "all" && filter !== status(j)) return;
+    if (!visible(j)) return;
     const card = node("div", undefined, "issue " + x.priority + (active === j ? " active" : ""));
     card.id = "issue" + j;
-    const a = action("", () => jump(j), "jump"),
+    const a = action("", () => jump(j), "jump", "jump"),
       line = node("span", undefined, "row");
     line.append(
       node("span", stamp(x.start), "time"),
@@ -236,12 +293,13 @@ function draw() {
     );
     a.append(line);
     if (x.expected !== undefined) {
+      const [head, tail] = x.expected && x.actual ? edges(x.expected, x.actual) : [0, 0];
       const diff = node("span", undefined, "diff");
       diff.append(
         node("span", report.script ? "原稿" : "字幕"),
-        node("b", x.expected || "（无）", "good"),
+        pair(x.expected || "（无）", "good", head, tail),
         node("span", sources[x.source]),
-        node("b", x.actual || "（无）", "bad"),
+        pair(x.actual || "（无）", "bad", head, tail),
       );
       a.append(diff);
       a.title = "原稿上下文 · " + x.context;
@@ -253,13 +311,17 @@ function draw() {
         "相似度 " + x.score.toFixed(2) + " · 查看参考帧 " + stamp(x.referenceAt),
         () => seekTo(x.referenceAt),
         "ref",
+        "ref",
       );
       card.append(ref);
     }
     const ops = node("div", undefined, "actions");
     ops.append(
-      action(["video", "person", "product", "ocr"].includes(x.source) ? "▶ 复看" : "▶ 复听", () =>
-        jump(j, true),
+      action(
+        ["video", "person", "product", "ocr"].includes(x.source) ? "▶ 复看" : "▶ 复听",
+        () => jump(j, true),
+        "",
+        "listen",
       ),
     );
     for (const [key, name] of [
@@ -267,7 +329,7 @@ function draw() {
       ["ignored", "忽略"],
     ]) {
       const chosen = status(j) === key;
-      const b = action(chosen ? "✓ " + states[key] : name, () => mark(j, key), chosen ? "chosen" : "");
+      const b = action(chosen ? "✓ " + states[key] : name, () => mark(j, key), chosen ? "chosen" : "", key);
       b.setAttribute("aria-pressed", String(chosen));
       ops.append(b);
     }
@@ -278,12 +340,18 @@ function draw() {
     $("issues").append(
       node("p", issues.length ? "此分类暂无记录" : "本次检查未发现疑点，发布前请再看一遍。"),
     );
+  if (focusId) {
+    const [id, act] = focusId.split("|");
+    document.querySelector("#" + CSS.escape(id) + " [data-act='" + act + "']")?.focus();
+  }
 }
 function tick() {
   const s = player.currentTime || 0;
   $("now").textContent = stamp(s);
   $("seek").value = s;
   $("tracks").style.setProperty("--time", (100 * s) / (take()?.duration || 1) + "%");
+  if (comparing && player2.readyState >= 1 && Math.abs(player2.currentTime - s) > 0.15)
+    player2.currentTime = s;
   const cue = (take()?.subtitles || take()?.transcript || []).find((c) => s >= c.start && s < c.end);
   $("subtitle").hidden = !cue;
   $("subtitle").textContent = cue?.text || "";
@@ -299,8 +367,34 @@ function toggle() {
   stopAt = 0;
   player.paused ? play() : player.pause();
 }
-player.onplay = () => ($("play").textContent = "Ⅱ");
-player.onpause = () => ($("play").textContent = "▶");
+// Side-by-side playback pairs the selected take with the first other take.
+function other() {
+  return report?.takes[current === 0 ? 1 : 0];
+}
+function setCompare(on) {
+  comparing = !!on && (report?.takes.length ?? 0) > 1;
+  $("screen").classList.toggle("compare", comparing);
+  $("compare").setAttribute("aria-pressed", String(comparing));
+  $("compare").textContent = comparing ? "退出对比" : "对比";
+  if (!comparing) {
+    player2.pause();
+    player2.removeAttribute("src");
+    player2.load();
+    return;
+  }
+  player2.src = other().url;
+  player2.load();
+  player2.currentTime = player.currentTime || 0;
+}
+$("compare").onclick = () => setCompare(!comparing);
+player.onplay = () => {
+  $("play").textContent = "Ⅱ";
+  if (comparing) player2.play().catch(() => {});
+};
+player.onpause = () => {
+  $("play").textContent = "▶";
+  if (comparing) player2.pause();
+};
 player.onloadedmetadata = () => {
   if (active >= 0) player.currentTime = take().issues[active].start;
   tick();
@@ -345,6 +439,11 @@ for (const el of document.querySelectorAll("[data-filter]"))
     filter = el.dataset.filter;
     draw();
   };
+for (const el of document.querySelectorAll("[data-source]"))
+  el.onclick = () => {
+    source = el.dataset.source;
+    draw();
+  };
 $("close").hidden = parent === window;
 $("close").onclick = () => {
   player.pause();
@@ -366,6 +465,35 @@ async function openReport(mode) {
 }
 $("latest").onclick = () => openReport("latest");
 $("demo").onclick = () => openReport("demo");
+async function openHistory() {
+  player.pause();
+  $("savedList").replaceChildren();
+  $("savedInfo").textContent = "读取中…";
+  $("saved").showModal();
+  try {
+    const rows = await api("reports");
+    if (!$("saved").open) return;
+    $("savedInfo").textContent = rows.length ? "点击下载完整 JSON 报告。" : "还没有保存的报告。";
+    $("savedList").replaceChildren(
+      ...rows.map((r) => {
+        const row = node("div", undefined, "saved");
+        row.append(
+          node("b", new Date(r.at).toLocaleString("zh-CN")),
+          node("small", r.takes.map((t) => t.name + " · " + t.issues + " 项").join("；")),
+        );
+        const link = node("a", "下载");
+        link.href = "./reports/" + r.name;
+        link.download = "takecheck-" + r.name;
+        row.append(link);
+        return row;
+      }),
+    );
+  } catch (err) {
+    $("savedInfo").textContent = err.message;
+  }
+}
+$("historyBtn").onclick = openHistory;
+$("exitSaved").onclick = () => $("saved").close();
 $("import").onclick = () => {
   player.pause();
   $("progress").textContent = "";
@@ -393,6 +521,10 @@ async function choose(list) {
     }
     const text = await txt.text();
     if (files !== selected) return;
+    if (text.length > 12000) {
+      $("progress").textContent = "原稿超过 12000 个字符，请分段核对";
+      return;
+    }
     $("copy").value = text;
   }
   $("selection").textContent = files.map((x) => x.name).join(" · ");
@@ -409,6 +541,10 @@ $("form").onsubmit = async (e) => {
   const clips = files.filter((x) => /\.(mp4|mov|m4v|mkv|webm|avi|flv)$/i.test(x.name));
   const script = $("copy").value.trim(),
     speech = $("asr").checked;
+  if (script.length > 12000) {
+    $("progress").textContent = "原稿超过 12000 个字符，请分段核对";
+    return;
+  }
   const names = $("names")
     .value.split(/[,，、]/)
     .map((s) => s.trim())
@@ -429,8 +565,10 @@ $("form").onsubmit = async (e) => {
         clips[0].name.toLowerCase() !== "final.mp4"
       )
         throw Error("短剧请一起选中同一集的 final.mp4、plan.json 和 export.json");
-      if (files.some((f) => /\.(json|ass)$/i.test(f.name) && f.size > 300000))
+      if (files.some((f) => /\.json$/i.test(f.name) && f.size > 300000))
         throw Error("短剧描述文件超过 300 KB");
+      if (files.some((f) => /\.ass$/i.test(f.name) && f.size > 100000))
+        throw Error("captions.ass 超过 100 KB");
       drama = {
         plan: await sidecar("plan.json").text(),
         timeline: await sidecar("export.json").text(),
@@ -442,16 +580,20 @@ $("form").onsubmit = async (e) => {
       product = $("product").checked;
     const referenceAt =
       (person || product) && $("referenceAt").value !== "" ? Number($("referenceAt").value) : undefined;
-    const productRegion = product
-      ? $("region")
-          .value.split(/[,，]/)
-          .map((v) => Number(v.trim()) / 100)
-      : undefined;
+    const regionText = $("region")
+      .value.split(/[,，]/)
+      .map((v) => v.trim());
+    const productRegion = product ? regionText.map((v) => Number(v) / 100) : undefined;
     if (
       product &&
-      (productRegion.length !== 4 || !productRegion.every((v) => Number.isFinite(v) && v >= 0 && v <= 1))
+      (regionText.length !== 4 ||
+        regionText.some((v) => !v) ||
+        !productRegion.every((v) => Number.isFinite(v) && v >= 0 && v <= 1))
     )
       throw Error("请输入 4 个 0 至 100 的区域百分比");
+    const ocrTopPercent = Number($("ocrTop").value);
+    if (ocr && !(ocrTopPercent >= 50 && ocrTopPercent <= 90))
+      throw Error("字幕上边界需在 50%–90% 之间");
     if (files.some((f) => /\.txt$/i.test(f.name) && f.size > 100000)) throw Error("原稿超过 100 KB");
     if (clips.length < 1 || clips.length > 12) throw Error("请选择 1–12 条视频");
     let next = 0,
@@ -471,7 +613,7 @@ $("form").onsubmit = async (e) => {
           names,
           speech,
           ocr,
-          ocrTop: ocr ? Number($("ocrTop").value) / 100 : undefined,
+          ocrTop: ocr ? ocrTopPercent / 100 : undefined,
           person,
           product,
           referenceAt,

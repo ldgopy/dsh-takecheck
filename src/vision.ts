@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { differences, type Issue, type Segment } from "./dialogue.ts";
-import { ensureModels, groups, present, type Group } from "./models.ts";
+import { ensureModels, groups, modelsReady, type Group } from "./models.ts";
 import type { MediaInfo } from "./media.ts";
 import { visionQueue } from "./scheduler.ts";
 import type { RawEvidence } from "./evidence-cache.ts";
@@ -57,11 +57,12 @@ function acquire() {
   }, 5 * 60 * 1000).unref();
   return (batch ??= new VisionBatch());
 }
-export function resources() {
+export async function resources(signal: AbortSignal) {
+  const ready = await Promise.all(modelGroups.map((group) => modelsReady(group, signal)));
   return Object.fromEntries(
-    modelGroups.map((group) => [
+    modelGroups.map((group, i) => [
       group,
-      { present: present(group), bytes: groups[group].reduce((s, x) => s + x[1], 0) },
+      { present: ready[i], bytes: groups[group].reduce((s, x) => s + x[1], 0) },
     ]),
   );
 }
@@ -79,7 +80,9 @@ export function matchOCR(cues: Reading[], reference: string, names: string[] | u
   const total = count(reference);
   if (total === 0) return [];
   const seen = count(cues.map((c) => c.text).join(""));
-  if (seen < total * 0.45 || seen > total * 2.2 || seen > 3000 || total > 3000) {
+  // A short line loses a larger share to one missed sample, so scale the floor.
+  const floor = total < 12 ? total * 0.25 : total * 0.45;
+  if (seen < floor || seen > total * 2.2 || seen > 3000 || total > 3000) {
     notices.push("识别到的文字与参照文本覆盖差异较大，保留 OCR 记录，请直接核对画面。");
     return [];
   }
@@ -105,10 +108,11 @@ export async function visualReview(
     productRegion: raw.productRegion,
   });
   validateVisual(opts, info.duration);
-  for (const key of ["person", "product", "ocr"] as const)
-    if (opts[key]) await ensureModels(signal, false, undefined, key);
   const key = JSON.stringify([opts, process.env.TAKECHECK_VISION_BACKEND]);
+  // A recheck must not rehash the models when the cached evidence already fits.
   if (cached?.key === key) return cached;
+  for (const group of ["person", "product", "ocr"] as const)
+    if (opts[group]) await ensureModels(signal, false, undefined, group);
   const data: VisionInput = { file, info, opts };
   const result = await visionQueue.run(signal, () => acquire().run(data, signal));
   const { vision, issues } = JSON.parse(result) as { vision: Evidence; issues: Issue[] };

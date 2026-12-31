@@ -27,6 +27,8 @@
       <div class="spacer"></div>
       <button id="demo" class="ghost">体验样片</button>
       <button id="latest" class="ghost">最近审片</button>
+      <button id="historyBtn" class="ghost">历史报告</button>
+      <button id="compare" class="ghost" hidden aria-pressed="false">对比</button>
       <button id="import">＋ 导入视频</button>
       <button id="prompts" disabled>补拍提示词</button>
       <button id="export" class="main" disabled>↓ 导出清单</button>
@@ -52,6 +54,7 @@
         </div>
         <div id="screen">
           <video id="player" playsinline preload="auto"></video>
+          <video id="player2" playsinline preload="auto"></video>
           <div id="empty">正在读取审片记录…</div>
           <div id="subtitle" hidden></div>
         </div>
@@ -86,6 +89,11 @@
         <div class="filters">
           <button class="selected" data-filter="all">全部</button><button data-filter="pending">待复核</button
           ><button data-filter="confirmed">已确认</button><button data-filter="ignored">已忽略</button>
+        </div>
+        <div class="filters">
+          <button class="selected" data-source="all">全部来源</button><button data-source="dialogue">对白</button
+          ><button data-source="visual">画面</button><button data-source="audio">音轨</button
+          ><button data-source="high">重点项</button>
         </div>
         <div id="issues"></div>
         <p id="scope"></p>
@@ -175,6 +183,15 @@
       <div class="row">
         <button id="json">完整报告 · JSON</button><button id="notes" class="main">补拍清单 · Markdown</button>
       </div>
+    </dialog>
+    <dialog id="saved">
+      <div class="heading">
+        历史报告
+        <div class="spacer"></div>
+        <button id="exitSaved" class="ghost">✕</button>
+      </div>
+      <div id="savedList"></div>
+      <p id="savedInfo"></p>
     </dialog>
   </body>
 </html>

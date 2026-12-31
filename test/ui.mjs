@@ -86,6 +86,19 @@ try {
   }
   await page.waitForSelector(".diff");
   assert.match(await page.innerText("#badge"), /本地/);
+  // Character-level diff, source filter, side-by-side compare and saved reports.
+  assert.ok((await page.locator(".diff mark").count()) > 0);
+  await page.click("[data-source=dialogue]");
+  assert.equal(await page.locator(".issue").count(), 1);
+  await page.click("[data-source=all]");
+  await page.click("#compare");
+  assert.equal(await page.locator("#player2").isVisible(), true);
+  assert.match(await page.locator("#player2").getAttribute("src"), /^blob:/);
+  await page.click("#compare");
+  assert.equal(await page.locator("#player2").isVisible(), false);
+  await page.click("#historyBtn");
+  await page.waitForFunction(() => !document.getElementById("savedInfo").textContent.startsWith("读取"));
+  await page.click("#exitSaved");
   await page.click("#prompts");
   assert.equal(requests, 0);
   assert.ok((await page.inputValue("#draft")).length > 0);

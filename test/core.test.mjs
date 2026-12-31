@@ -52,6 +52,23 @@ test("high impact negatives, named entities and same-sound characters", () => {
   assert.equal(diff("现在立刻出发", "现在出发")[0].kind, "missing");
   assert.equal(diff("现在出发", "现在立即出发")[0].kind, "extra");
 });
+test("a block never hides a missing negation behind a number or a name", () => {
+  const both = diff("只要9.9元不要加糖", "只要九十九元要加糖");
+  assert.deepEqual(
+    both.map((x) => x.kind),
+    ["number", "negative"],
+  );
+  assert.equal(both[0].expected, "9.9元");
+  assert.equal(both[1].expected, "不");
+  assert.deepEqual(
+    diff("9.9元不加糖", "九十九元加糖").map((x) => x.kind),
+    ["number", "negative"],
+  );
+  const named = diff("张伟9.9元", "张炜九十九元", ["张伟"]);
+  assert.ok(named.some((x) => x.kind === "keyword"));
+  assert.ok(named.some((x) => x.kind === "number"));
+  for (const ch of "莫甭毋弗否") assert.equal(diff("加糖", ch + "加糖")[0].kind, "negative");
+});
 test("subtitles tolerate BOM, line breaks and variable segmentation", () => {
   const srt =
     "\uFEFF1\r\n00:00:00,040 --> 00:00:02,260\r\n<i>欢迎</i>\r\n大家\r\n\r\n2\r\n00:00:03.100 --> 00:00:06.000\r\n来店里见";

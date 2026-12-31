@@ -223,12 +223,12 @@ export function apply(ctx: Context) {
             }
             return {
               cancel: () => ctl.abort(),
-              done: task().catch(
-                (err): Outcome => ({
-                  status: ctl.signal.aborted ? "killed" : "failed",
-                  detail: String(err).slice(-800),
-                }),
-              ),
+              done: task().catch((err): Outcome => {
+                const detail = String(err).slice(-800);
+                // The host keeps no other record of a failed job, so leave one line on stderr.
+                console.error("[takecheck] " + label + " · " + detail);
+                return { status: ctl.signal.aborted ? "killed" : "failed", detail };
+              }),
             };
           },
         });

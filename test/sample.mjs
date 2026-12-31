@@ -7,6 +7,12 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { ffmpeg } from "../lib/media.js";
 import assert from "node:assert/strict";
+// The clips are committed assets and the tests assert their exact timings, so
+// overwriting them is opt-in.
+if (process.env.TC_REGENERATE_SAMPLES !== "1")
+  throw Error(
+    "样片是已提交的基线素材，重生成会改变测试断言与文档数据。确认后请设 TC_REGENERATE_SAMPLES=1",
+  );
 const folder = mkdtempSync(join(tmpdir(), "tc-demo-"));
 let browser;
 try {
