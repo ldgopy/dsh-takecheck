@@ -167,6 +167,7 @@ test(
       "lib/speech-batch.js",
       "lib/vision-frame.js",
       "lib/vision-worker.js",
+      "lib/vision-batch.js",
       "lib/ort/ort.node.min.mjs",
       "lib/ort/ort-wasm-simd-threaded.mjs",
       "lib/ort/ort-wasm-simd-threaded.wasm",

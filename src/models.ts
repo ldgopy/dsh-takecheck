@@ -1,7 +1,7 @@
 import { Queue } from "./scheduler.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, statSync } from "node:fs";
-import { mkdir, rename, unlink } from "node:fs/promises";
+import { mkdir, rename } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -32,18 +32,28 @@ function modelAgent() {
   }
   return new Agent({ proxyEnv: { HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY || process.env.no_proxy } });
 }
-async function request(url: URL, agent: Agent, signal: AbortSignal, remaining = 6): Promise<IncomingMessage> {
+async function request(
+  url: URL,
+  agent: Agent,
+  signal: AbortSignal,
+  remaining = 6,
+  range?: string,
+): Promise<IncomingMessage> {
   if (url.protocol !== "https:" || remaining === 0) throw Error("仅允许 HTTPS 模型下载，最多 5 次跳转");
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
-    const r = get(url, { agent, signal, headers: { "User-Agent": "dsh-takecheck" } }, resolve);
+    const r = get(
+      url,
+      { agent, signal, headers: { "User-Agent": "dsh-takecheck", ...(range ? { Range: range } : {}) } },
+      resolve,
+    );
     r.setTimeout(120000, () => r.destroy(Error("下载超时")));
     r.on("error", reject);
   });
   const code = response.statusCode ?? 0;
-  if (code === 200) return response;
+  if (code === 200 || code === 206) return response;
   response.destroy();
   if ([301, 302, 303, 307, 308].includes(code) && response.headers.location)
-    return request(new URL(response.headers.location, url), agent, signal, remaining - 1);
+    return request(new URL(response.headers.location, url), agent, signal, remaining - 1, range);
   throw Error("下载失败 HTTP " + code);
 }
 
@@ -164,9 +174,13 @@ async function prepare(
     const dest = join(models, name);
     if (await valid(dest, size, sha, signal)) continue;
     if (!download) throw Error("请先调用 takecheckSetup 安装并校验 " + group + " 模型");
-    if (statSync(dest, { throwIfNoEntry: false })) throw Error("模型文件校验失败，请先移走损坏文件 " + dest);
+    // Move a file that fails verification aside so the next attempt can fetch a
+    // clean copy without the user having to touch the model directory.
+    if (statSync(dest, { throwIfNoEntry: false })) await rename(dest, dest + ".corrupt").catch(() => {});
     await mkdir(models, { recursive: true });
-    const temp = join(models, randomUUID() + ".part");
+    // A stable partial name lets an interrupted transfer resume instead of
+    // restarting a 227 MiB download.
+    const temp = join(models, name + ".part");
     const agent = modelAgent();
     progress("下载并校验 " + name);
     try {
@@ -175,20 +189,30 @@ async function prepare(
         : new URL(url);
       if (target.protocol !== "https:") throw Error("模型下载地址必须使用 HTTPS");
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(900000)]);
-      const response = await request(target, agent, timeout);
-      let received = 0;
-      await pipeline(
-        response,
-        async function* (chunks) {
-          for await (const chunk of chunks) {
-            received += chunk.length;
-            if (received > size) throw Error("模型大小异常");
-            yield chunk;
-          }
-        },
-        createWriteStream(temp, { flags: "wx" }),
-        { signal: timeout },
-      );
+      const have = statSync(temp, { throwIfNoEntry: false })?.size ?? 0;
+      if (!(have === size && (await valid(temp, size, sha, signal)))) {
+        // A complete but unverifiable partial restarts from zero on the next try.
+        let offset = have < size ? have : 0;
+        let response = await request(target, agent, timeout, 6, offset ? "bytes=" + offset + "-" : undefined);
+        if (offset && response.statusCode !== 206) {
+          response.destroy();
+          offset = 0;
+          response = await request(target, agent, timeout);
+        }
+        let received = offset;
+        await pipeline(
+          response,
+          async function* (chunks) {
+            for await (const chunk of chunks) {
+              received += chunk.length;
+              if (received > size) throw Error("模型大小异常");
+              yield chunk;
+            }
+          },
+          createWriteStream(temp, { flags: offset ? "a" : "w" }),
+          { signal: timeout },
+        );
+      }
       if (!(await valid(temp, size, sha, signal))) throw Error(name + " 下载内容校验失败");
       signal.throwIfAborted();
       await rename(temp, dest);
@@ -199,7 +223,6 @@ async function prepare(
       );
     } finally {
       agent.destroy();
-      await unlink(temp).catch(() => {});
     }
   }
 }

@@ -27,6 +27,24 @@ test("Chinese sums, discounts, years and punctuation align", () => {
   assert.equal(diff("负二度", "二度")[0].kind, "number");
   assert.equal(diff("买一送一", "买一送二")[0].kind, "number");
 });
+test("colloquial numerals keep their implied place value", () => {
+  for (const [a, b] of [
+    ["35000", "三万五"],
+    ["1200", "一千二"],
+    ["250", "2百5"],
+    ["15000", "一万五"],
+    ["125000", "十二万五"],
+    ["110", "一百一"],
+    ["12300", "1万2千3"],
+    ["120000000", "一亿二"],
+    ["35000", "三万五千"],
+    ["30005", "三万零五"],
+    ["1200", "一千二百"],
+    ["53", "五十三"],
+  ])
+    assert.deepEqual(diff(a, b), [], a + " / " + b);
+  assert.equal(diff("35000", "三万零五")[0].kind, "number");
+});
 test("high impact negatives, named entities and same-sound characters", () => {
   assert.equal(diff("不要加糖", "要加糖")[0].kind, "negative");
   assert.equal(diff("欢迎张伟", "欢迎张炜", ["张伟"])[0].kind, "keyword");

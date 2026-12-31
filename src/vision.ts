@@ -1,10 +1,10 @@
-import { join } from "node:path";
 import { z } from "zod";
 import { differences, type Issue, type Segment } from "./dialogue.ts";
 import { ensureModels, groups, present, type Group } from "./models.ts";
-import { run, type MediaInfo } from "./media.ts";
+import type { MediaInfo } from "./media.ts";
 import { visionQueue } from "./scheduler.ts";
 import type { RawEvidence } from "./evidence-cache.ts";
+import { VisionBatch } from "./vision-batch.ts";
 
 export const visualOptions = {
   ocr: z.boolean().optional().describe("识别画面下半部的内嵌字幕"),
@@ -43,6 +43,20 @@ export type Evidence = {
 };
 export type VisionInput = { file: string; info: MediaInfo; opts: VisualOptions };
 export const modelGroups = Object.keys(groups) as Group[];
+
+// One inference process per plugin instance, released after five idle minutes
+// so a recheck reuses the loaded sessions without pinning them for the session.
+let batch: VisionBatch | undefined;
+let idle: NodeJS.Timeout | undefined;
+function acquire() {
+  clearTimeout(idle);
+  idle = setTimeout(() => {
+    const stale = batch;
+    batch = undefined;
+    void stale?.close();
+  }, 5 * 60 * 1000).unref();
+  return (batch ??= new VisionBatch());
+}
 export function resources() {
   return Object.fromEntries(
     modelGroups.map((group) => [
@@ -96,16 +110,7 @@ export async function visualReview(
   const key = JSON.stringify([opts, process.env.TAKECHECK_VISION_BACKEND]);
   if (cached?.key === key) return cached;
   const data: VisionInput = { file, info, opts };
-  const result = await visionQueue.run(signal, () =>
-    run(
-      process.execPath,
-      [join(import.meta.dirname, "vision-worker.js")],
-      signal,
-      4000000,
-      900000,
-      JSON.stringify(data),
-    ),
-  );
-  const { vision, issues } = JSON.parse(result.data.toString()) as { vision: Evidence; issues: Issue[] };
+  const result = await visionQueue.run(signal, () => acquire().run(data, signal));
+  const { vision, issues } = JSON.parse(result) as { vision: Evidence; issues: Issue[] };
   return { key, vision, issues };
 }

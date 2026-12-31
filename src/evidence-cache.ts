@@ -23,7 +23,12 @@ export class EvidenceCache {
   private readonly entries = new Map<string, { data: RawEvidence; timer: NodeJS.Timeout }>();
 
   get(key: string) {
-    return structuredClone(this.entries.get(key)?.data);
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    // Refresh recency so a clip the user keeps rechecking outlives stale entries.
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return structuredClone(entry.data);
   }
 
   private remove(key: string) {

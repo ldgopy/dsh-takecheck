@@ -4,7 +4,7 @@ import { inputs, dramaBatch, review, dramaInput } from "./inputs.ts";
 import type { Context, Outcome } from "./host.ts";
 import { join, basename } from "node:path";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { compare, demo, diagnostics } from "./review.ts";
 import { ensureModels, home } from "./models.ts";
 import { generate, requestSchema, type Writer } from "./retakes.ts";
@@ -38,6 +38,17 @@ const descriptions = {
   takecheckReview:
     "后台审片，核对本地视频、UTF-8 SRT 和中文口播。script 为纯台词，names 是重点人名或品牌。speech=true 识别原声，默认有稿无字幕且未开启 OCR 时启用。ocr 核对画面文字，person 比对单人脸部，product 比对商品区域。aiRetakes 仅在用户明确要求时调用默认模型。无稿可单查音画。字幕差异不能证明口误。等待任务结果，提示用户打开审片师复核。",
 };
+
+// Reports hold scripts and transcripts, so keep only the newest ones.
+async function pruneReports(dir: string, keep = 40) {
+  const names = (await readdir(dir).catch(() => [])).filter((n) => n.endsWith(".json"));
+  if (names.length <= keep) return;
+  const aged = await Promise.all(
+    names.map(async (name) => ({ name, at: await stat(join(dir, name)).then((s) => s.mtimeMs, () => -1) })),
+  );
+  aged.sort((a, b) => b.at - a.at);
+  await Promise.all(aged.slice(keep).map((f) => rm(join(dir, f.name), { force: true })));
+}
 
 function summary(report: Awaited<ReturnType<typeof compare>>, file?: string) {
   return JSON.stringify({
@@ -201,6 +212,7 @@ export function apply(ctx: Context) {
               await mkdir(dir, { recursive: true });
               const file = join(dir, randomUUID() + ".json");
               await writeFile(file, JSON.stringify(report, null, 2), { flag: "wx", mode: 0o600 });
+              await pruneReports(dir);
               ui.expose(report, batch.clips);
               remember(owner, report.takes);
               return {

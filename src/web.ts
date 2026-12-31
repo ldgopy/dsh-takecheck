@@ -68,8 +68,10 @@ async function receive(
   cache: EvidenceCache | undefined,
   batch: SpeechBatch,
 ) {
+  // Chunked uploads carry no length. The streaming limits below still bound the
+  // header and the stored file, so a declared size is only an early rejection.
   const bytes = Number(req.headers["content-length"]);
-  if (!(bytes > 0 && bytes <= maxBytes + 2500000)) throw Error("单个文件上限为 512 MiB");
+  if (bytes > maxBytes + 2500000) throw Error("单个文件上限为 512 MiB");
   const iterator = req.iterator({ destroyOnReturn: false });
   const chunks: Buffer[] = [];
   let length = 0;

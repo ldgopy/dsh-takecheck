@@ -33,16 +33,18 @@ test("narrow and expanded alignment preserve repeated-word ties and word times",
   assert.equal(compare("只有原稿", "")[0].kind, "missing");
 });
 
-test("evidence cache is bounded and does not expose mutable evidence", () => {
+test("evidence cache is bounded, evicts the least recently used and hides mutable evidence", () => {
   const cache = new EvidenceCache();
   for (let i = 0; i < 12; i++) cache.put(String(i), { issues: [{ start: i }] });
   const data = cache.get("0");
   data.issues[0].start = -1;
   assert.equal(cache.get("0").issues[0].start, 0);
+  // Reading "0" again must keep it alive past the next insertion.
   cache.put("12", data);
   data.issues.length = 0;
-  assert.equal(cache.get("0"), undefined);
+  assert.equal(cache.get("1"), undefined);
   assert.equal(cache.get("12").issues.length, 1);
+  assert.equal(cache.get("0").issues[0].start, 0);
 });
 
 test("rechecking a file reapplies script and subtitle changes and invalidates replaced media", async () => {

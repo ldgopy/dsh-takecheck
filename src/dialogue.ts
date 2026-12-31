@@ -76,7 +76,8 @@ function numeral(raw: string) {
   if (!/[十百千万亿]/.test(s)) return s;
   let total = 0,
     group = 0,
-    pending = "";
+    pending = "",
+    place = 0;
   for (const c of s) {
     if (/\d/.test(c)) {
       pending += c;
@@ -88,9 +89,16 @@ function numeral(raw: string) {
       total += (group + n || 1) * unit;
       group = 0;
     } else group += (pending ? n : 1) * unit;
+    place = Math.log10(unit);
     pending = "";
   }
-  return String(total + group + Number(pending));
+  // 「三万五」「一千二」「2百5」省略了末位单位，按位权补齐。带「零」的
+  // 写法（三万零五）仍按字面相加，避免把 30005 读成 30500。
+  const tail =
+    pending && !pending.startsWith("0") && place > pending.length
+      ? Number(pending) * 10 ** (place - pending.length)
+      : Number(pending || 0);
+  return String(total + group + tail);
 }
 
 type Token = { raw: string; key: string; sound: string; number: boolean; start: number; end: number };
