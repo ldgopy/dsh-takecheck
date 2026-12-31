@@ -91,7 +91,7 @@
     "onnxruntime-node": "1.25.1",
     "onnxruntime-web": "1.25.1",
     "playwright-core": "1.66.1",
-    "typescript": "5.9.3"
+    "typescript": "7.1.2"
   },
   "overrides": {
     "onnxruntime-node": {
