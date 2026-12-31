@@ -48,13 +48,14 @@ export function parseSrt(input: string): Segment[] {
     if (m >= 60 || s >= 60) throw Error("SRT 的分秒范围不正确");
     return round(h * 3600 + m * 60 + s);
   }
+  // Exported subtitles drop the fraction, use single-digit fields or carry four
+  // millisecond digits, so accept all three instead of rejecting the whole file.
+  const stamp = "\\d{1,3}:\\d{1,2}:\\d{1,2}(?:[.,]\\d{1,4})?";
+  const timing = new RegExp("^(" + stamp + ")\\s*-->\\s*(" + stamp + ")(?:\\s+.*)?$");
   for (const block of lines) {
     const rows = block.trim().split("\n");
     if (/^\d+$/.test(rows[0].trim())) rows.shift();
-    const match = rows
-      .shift()
-      ?.trim()
-      .match(/^(\d{1,3}:\d\d:\d\d[.,]\d{1,3})\s*-->\s*(\d{1,3}:\d\d:\d\d[.,]\d{1,3})(?:\s+.*)?$/);
+    const match = rows.shift()?.trim().match(timing);
     const text = rows
       .join(" ")
       .replace(/<\/?(?:i|u|b|font)(?: [^>]*)?>/gi, "")

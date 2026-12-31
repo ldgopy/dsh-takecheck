@@ -1,6 +1,6 @@
 import { best } from "./ranking.ts";
 export { best, priority } from "./ranking.ts";
-import { clipQueue, together } from "./scheduler.ts";
+import { batchWidth, clipQueue, together } from "./scheduler.ts";
 import { EvidenceCache, fileKey } from "./evidence-cache.ts";
 import { speech, SpeechBatch } from "./speech-batch.ts";
 import { readFileSync } from "node:fs";
@@ -83,8 +83,10 @@ async function inspectClip(clip: Clip, opts: Options, signal: AbortSignal, ctx: 
   const drama = clip.drama ? readDrama(clip.drama, info.duration) : undefined;
   const script = opts.script?.trim() || drama?.script;
   const subs = srt !== undefined ? parseSrt(srt) : drama?.captions.length ? drama.captions : undefined;
-  const listen = opts.speech ?? (!!script && !subs && !opts.ocr && !drama);
-  if (script && !listen && !subs && !opts.ocr && !drama)
+  // A drama export without captions.ass still carries its lines in plan.json, so
+  // it follows the same default as any other script and never skips the dialogue.
+  const listen = opts.speech ?? (!!script && !subs && !opts.ocr);
+  if (script && !listen && !subs && !opts.ocr)
     throw Error("核对原稿需要同名 SRT、本地语音识别或 OCR");
   validateVisual(opts, info.duration);
   const visualEnabled = opts.person || opts.product || opts.ocr;
@@ -190,6 +192,7 @@ export async function compare(
   cache?: EvidenceCache,
 ) {
   if (!clips.length || clips.length > 12) throw Error("每批 1–12 条视频");
+  clipQueue.resize(batchWidth());
   let completed = 0;
   progress("审片 0/" + clips.length);
   const batch = clips.length > 1 ? new SpeechBatch() : undefined;

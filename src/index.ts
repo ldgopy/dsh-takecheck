@@ -9,7 +9,7 @@ import { compare, demo, diagnostics } from "./review.ts";
 import { ensureModels, home } from "./models.ts";
 import { generate, requestSchema, type Writer } from "./retakes.ts";
 import { modelGroups } from "./vision.ts";
-import { workbench } from "./web.ts";
+import { workbench, reportName } from "./web.ts";
 import { EvidenceCache } from "./evidence-cache.ts";
 
 export const name = "takecheck";
@@ -32,7 +32,7 @@ const descriptions = {
   takecheckSetup:
     "仅按用户要求下载并校验 CPU 模型。group 可选 speech（默认）、ocr、person、product、vision（三项视觉）、all。",
   takecheckDrama:
-    "只读联动 dsh-short-drama，按 directory 或 planId + episode 导入成片、原稿、字幕和镜头时间线，定位到原镜头。不会调用视频生成或修改原片。aiRetakes 需用户明确同意调用默认语言模型。",
+    "只读联动 dsh-short-drama，按 directory 或 planId + episode 导入成片、原稿、字幕和镜头时间线，定位到原镜头。有台词但无字幕且未开启 OCR 时默认识别原声。不会调用视频生成或修改原片。aiRetakes 需用户明确同意调用默认语言模型。",
   takecheckRetakes:
     "从当前对话最近审片提取逐镜补拍提示词，take 为从 1 开始的版本号。ai=true 会调用 Harness 默认文本模型，仅在用户明确要求时开启，可能计费。不启用 AI 时返回本地草稿。",
   takecheckReview:
@@ -41,13 +41,17 @@ const descriptions = {
 
 // Reports hold scripts and transcripts, so keep only the newest ones.
 async function pruneReports(dir: string, keep = 40) {
-  const names = (await readdir(dir).catch(() => [])).filter((n) => n.endsWith(".json"));
+  const names = (await readdir(dir).catch(() => [])).filter((n) => reportName.test(n));
   if (names.length <= keep) return;
   const aged = await Promise.all(
     names.map(async (name) => ({ name, at: await stat(join(dir, name)).then((s) => s.mtimeMs, () => -1) })),
   );
   aged.sort((a, b) => b.at - a.at);
-  await Promise.all(aged.slice(keep).map((f) => rm(join(dir, f.name), { force: true })));
+  await Promise.all(
+    aged.slice(keep).map((f) =>
+      Promise.all([rm(join(dir, f.name), { force: true }), rm(join(dir, f.name + ".meta"), { force: true })]),
+    ),
+  );
 }
 
 function summary(report: Awaited<ReturnType<typeof compare>>, file?: string) {
@@ -212,6 +216,15 @@ export function apply(ctx: Context) {
               await mkdir(dir, { recursive: true });
               const file = join(dir, randomUUID() + ".json");
               await writeFile(file, JSON.stringify(report, null, 2), { flag: "wx", mode: 0o600 });
+              // The history list reads this instead of parsing every report. Losing
+              // it only costs a slower listing, so it must never fail the review.
+              await writeFile(
+                file + ".meta",
+                JSON.stringify({
+                  takes: report.takes.map((t) => ({ name: t.name, duration: t.duration, issues: t.issues.length })),
+                }),
+                { flag: "wx", mode: 0o600 },
+              ).catch(() => {});
               await pruneReports(dir);
               ui.expose(report, batch.clips);
               remember(owner, report.takes);

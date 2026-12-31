@@ -134,7 +134,7 @@ dsh-takecheck@latest
 | `takecheckDemo` | 空参数，对比两条样片和配套 SRT |
 | `takecheckSetup` | 按 `group` 在后台下载并校验模型 |
 | `takecheckReview` | 传绝对路径数组 `files` 或非递归 `directory`。可加 `script` 或 `scriptFile`、`names`、`speech`、`autoSrt` 或按顺序列出的 `subtitles`。有稿无字幕且未开 OCR 时，默认识别音轨 |
-| `takecheckDrama` | 传 `directory` 或 `planId` 和 `episode`，另可开启 `speech` |
+| `takecheckDrama` | 传 `directory` 或 `planId` 和 `episode`，另可开启 `speech`。有台词但无字幕且未开 OCR 时默认识别音轨 |
 | `takecheckRetakes` | 使用当前对话最近一次工具审片的 `take` 和 `indices`，都从 1 开始。默认本地草稿，`ai: true` 使用模型 |
 
 两种审片工具都接受 `ocr`、`ocrTop`、`person`、`product`、`referenceAt`、`productRegion` 和 `aiRetakes`。时间单位为秒。**对话工具用 0–1 的比例，工作台用百分比。** 例如下列视觉选项对应字幕上边界 68%、商品区域 `15,15,70,70`。

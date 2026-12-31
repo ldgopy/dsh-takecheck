@@ -161,7 +161,7 @@ export async function scan(file: string, info: MediaInfo, signal: AbortSignal, w
   // frame-thread memory on large videos and reserve room for a second clip.
   const pixels = info.width * info.height;
   const threads =
-    parallel && !withInference && pixels <= 4096 * 2160
+    parallel() && !withInference && pixels <= 4096 * 2160
       ? Math.min(pixels >= 1280 * 720 ? 6 : 4, Math.floor(availableParallelism() / 3))
       : 2;
   const { log } = await run(

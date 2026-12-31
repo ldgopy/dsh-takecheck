@@ -80,6 +80,11 @@ test("subtitles tolerate BOM, line breaks and variable segmentation", () => {
   assert.equal(issue.start, 3.1);
   assert.equal(issue.end, 6);
   assert.equal(issue.source, "subtitles");
+  // Exported subtitles drop the fraction, use single digits or four millisecond digits.
+  assert.deepEqual(parseSrt("1\n0:0:1 --> 0:0:2\n你好"), [{ start: 1, end: 2, text: "你好" }]);
+  assert.deepEqual(parseSrt("1\n00:00:01,1234 --> 00:00:02,5000\n你好"), [
+    { start: 1.123, end: 2.5, text: "你好" },
+  ]);
   for (const s of ["", "bogus", "00:00:02,000 --> 00:00:01,000\n反向"]) assert.throws(() => parseSrt(s));
 });
 test("word offsets survive number normalization", () => {

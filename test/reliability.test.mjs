@@ -30,9 +30,31 @@ test("a cancelled waiter never runs and cannot leak a slot", async () => {
   assert.deepEqual(log, [1, 3]);
   assert.equal(await pool.run(signal, async () => true), true);
 });
+test("resizing a queue changes admission without leaking a slot", async () => {
+  const pool = new Queue(2),
+    signal = AbortSignal.timeout(5000);
+  const peakAt = async (width) => {
+    let active = 0,
+      peak = 0;
+    pool.resize(width);
+    await Promise.all(
+      [1, 2, 3, 4].map(() =>
+        pool.run(signal, async () => {
+          peak = Math.max(peak, ++active);
+          await wait(5);
+          active--;
+        }),
+      ),
+    );
+    return peak;
+  };
+  assert.equal(await peakAt(1), 1);
+  assert.equal(await peakAt(2), 2);
+  assert.equal(await pool.run(signal, async () => true), true);
+});
 test(
   "parallel errors abort siblings and await their cleanup before returning",
-  { skip: !parallel },
+  { skip: !parallel() },
   async () => {
     let cleaned = false;
     const signal = AbortSignal.timeout(3000);

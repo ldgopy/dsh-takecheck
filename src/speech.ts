@@ -12,6 +12,8 @@ if (process.argv[2] === "--check") {
   if (!OfflineRecognizer || !Vad) throw Error("Sherpa unavailable");
   process.stdout.write("ready");
 } else if (process.send) {
+  // A host that dies must not leave the loaded recognizer running.
+  process.on("disconnect", () => process.exit());
   // The parent serializes requests. Only the recognizer is shared. VAD
   // state, PCM, streams and timestamps always belong to one clip.
   process.on("message", async (file: string) => {

@@ -134,7 +134,7 @@ The workbench and chat tools each keep up to 12 videos’ analysis results in ho
 | `takecheckDemo` | Empty object. Compares the bundled clips with their SRT files |
 | `takecheckSetup` | Downloads and verifies the requested `group` in the background |
 | `takecheckReview` | Absolute `files` array or nonrecursive `directory`. Optional `script` or `scriptFile`, `names`, `speech` and `autoSrt` or ordered `subtitles`. Speech defaults on when a script is present without subtitles or OCR |
-| `takecheckDrama` | `directory` or `planId` with `episode`, plus optional `speech` |
+| `takecheckDrama` | `directory` or `planId` with `episode`, plus optional `speech`. Speech is on by default when the plan has dialogue but no captions and OCR is off |
 | `takecheckRetakes` | One-based `take` and `indices` from the last tool review in this conversation. Local drafts by default. `ai: true` invokes the model |
 
 Both review tools accept `ocr`, `ocrTop`, `person`, `product`, `referenceAt`, `productRegion` and `aiRetakes`. Times are in seconds. Tools use fractions from 0 to 1 and the workbench uses percentages. These settings correspond to a 68% caption boundary and a `15,15,70,70` product region.

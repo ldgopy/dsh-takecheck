@@ -21,7 +21,7 @@ function nativeRuntime() {
 }
 const native = nativeRuntime();
 export const backend = native ? "native" : "wasm";
-const threads = workerData?.threads ?? (parallel ? Math.min(4, Math.floor(availableParallelism() / 2)) : 1);
+const threads = workerData?.threads ?? (parallel() ? Math.min(4, Math.floor(availableParallelism() / 2)) : 1);
 const runtime: typeof import("onnxruntime-common") =
   native ?? (await import(new URL("./ort/ort.node.min.mjs", import.meta.url).href));
 if (!native) {

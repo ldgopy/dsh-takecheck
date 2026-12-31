@@ -226,6 +226,8 @@ if (!process.send) {
   console.error("vision-worker 必须由插件进程通过 IPC 启动");
   process.exit(1);
 }
+// A host that dies must not leave loaded sessions and their threads running.
+process.on("disconnect", () => process.exit());
 process.on("message", async (data: VisionInput) => {
   try {
     const json = JSON.stringify(await review(data));

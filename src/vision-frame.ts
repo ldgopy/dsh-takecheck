@@ -71,7 +71,7 @@ export function framePool(opts: VisualOptions, samples: number) {
   // A second session pays off mainly on sustained inference. Keep a single
   // session for small inputs, constrained machines and low-memory mode.
   const cpus = availableParallelism();
-  const concurrent = parallel && samples >= 10 && cpus >= 10 && freemem() >= 5 * 1024 ** 3;
+  const concurrent = parallel() && samples >= 10 && cpus >= 10 && freemem() >= 5 * 1024 ** 3;
   const width = !concurrent ? 1 : backend === "native" && cpus >= 14 && opts.product ? 3 : 2;
   const threads = cpus >= 12 && width === 2 ? 3 : 2;
   const workers: ReturnType<typeof lane>[] = [];

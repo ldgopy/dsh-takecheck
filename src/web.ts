@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { batchWidth } from "./scheduler.ts";
+import { batchWidth, clipQueue } from "./scheduler.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { EvidenceCache } from "./evidence-cache.ts";
 import { SpeechBatch } from "./speech-batch.ts";
@@ -30,8 +30,18 @@ const upload = z.strictObject({
 });
 const maxBytes = 512 * 1024 * 1024;
 // Saved reports are named by randomUUID, so a strict pattern replaces path checks.
-const reportName = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/;
+export const reportName = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/;
 const reportBytes = 8 * 1024 * 1024;
+type Summary = { name: string; duration: number; issues: number };
+// A report holds the full script and transcript, so the history list reads the
+// small summary written beside it. Reports saved before summaries existed fall
+// back to parsing the report itself.
+async function summarize(file: string): Promise<Summary[] | undefined> {
+  return readFile(file + ".meta", "utf8")
+    .then((raw) => JSON.parse(raw).takes)
+    .then((takes) => (Array.isArray(takes) ? (takes as Summary[]) : undefined))
+    .catch(() => undefined);
+}
 async function savedReports() {
   const dir = join(home, "reports");
   const names = (await readdir(dir).catch(() => [])).filter((n) => reportName.test(n));
@@ -41,16 +51,14 @@ async function savedReports() {
       const info = await stat(file).catch(() => undefined);
       if (!info?.isFile() || info.size > reportBytes) return undefined;
       try {
-        const report = JSON.parse(await readFile(file, "utf8"));
-        return {
-          name,
-          at: info.mtimeMs,
-          takes: (report.takes ?? []).map((t: { name: string; duration: number; issues?: unknown[] }) => ({
-            name: t.name,
-            duration: t.duration,
-            issues: t.issues?.length ?? 0,
-          })),
-        };
+        const takes =
+          (await summarize(file)) ??
+          ((JSON.parse(await readFile(file, "utf8")).takes ?? []) as {
+            name: string;
+            duration: number;
+            issues?: unknown[];
+          }[]).map((t) => ({ name: t.name, duration: t.duration, issues: t.issues?.length ?? 0 }));
+        return { name, at: info.mtimeMs, takes };
       } catch {
         return undefined;
       }
@@ -241,7 +249,7 @@ export function workbench(writer?: Writer) {
           if (path === prefix + "/status")
             return send(res, 200, {
               ...(await diagnostics(signal)),
-              batchWidth,
+              batchWidth: batchWidth(),
               model: writer?.target()?.model,
             });
           const ref =
@@ -259,7 +267,9 @@ export function workbench(writer?: Writer) {
         ) {
           if (req.headers["x-takecheck"] !== "1") return send(res, 403, { error: "缺少审片请求标识" });
           if (path === prefix + "/inspect") {
-            if (uploads >= batchWidth) return send(res, 409, { error: "工作台的审片队列已满，请稍后重试" });
+            const width = batchWidth();
+            clipQueue.resize(width);
+            if (uploads >= width) return send(res, 409, { error: "工作台的审片队列已满，请稍后重试" });
             uploads++;
             try {
               return send(res, 200, publish(await receive(req, signal, cache, batch)));
