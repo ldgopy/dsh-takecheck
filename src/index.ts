@@ -9,7 +9,7 @@ import { compare, demo, diagnostics } from "./review.ts";
 import { ensureModels, home } from "./models.ts";
 import { generate, requestSchema, type Writer } from "./retakes.ts";
 import { modelGroups } from "./vision.ts";
-import { workbench, reportName } from "./web.ts";
+import { workbench, reportName, reportBytes } from "./web.ts";
 import { EvidenceCache } from "./evidence-cache.ts";
 
 export const name = "takecheck";
@@ -67,11 +67,35 @@ function summary(report: Awaited<ReturnType<typeof compare>>, file?: string) {
       checks: t.checks,
       total: t.issues.length,
       shotCount: t.drama?.cuts.length,
+      notes: t.notices,
       visionNotes: t.vision?.notices,
       retakes: t.retakes,
       issues: t.issues.slice(0, 12).map((i, index) => ({ ...i, index: index + 1 })),
     })),
   });
+}
+
+// The history routes refuse any file above reportBytes, so a report that would
+// exceed it has to be trimmed before it is written rather than saved and then
+// silently unreachable. Per-frame scores and per-cut dialogue are re-derivable
+// from the media and plan.json, and the workbench reads neither, so they go
+// first. The in-memory report the workbench receives keeps every field.
+export function serializeReport(report: Awaited<ReturnType<typeof compare>>) {
+  const full = JSON.stringify(report);
+  if (Buffer.byteLength(full) <= reportBytes) return full;
+  const note = "报告超过 " + reportBytes + " 字节，已省略逐帧相似度和各镜头台词副本。";
+  const trimmed = JSON.stringify({
+    ...report,
+    takes: report.takes.map((t) => ({
+      ...t,
+      notices: [...t.notices, note],
+      vision: t.vision && { ...t.vision, scores: [] },
+      drama: t.drama && { ...t.drama, cuts: t.drama.cuts.map(({ dialogue, ...cut }) => cut) },
+    })),
+  });
+  if (Buffer.byteLength(trimmed) > reportBytes)
+    throw Error("报告超过 " + reportBytes + " 字节，请减少单批视频数量后重新审片");
+  return trimmed;
 }
 
 export function apply(ctx: Context) {
@@ -215,7 +239,7 @@ export function apply(ctx: Context) {
               const dir = join(home, "reports");
               await mkdir(dir, { recursive: true });
               const file = join(dir, randomUUID() + ".json");
-              await writeFile(file, JSON.stringify(report, null, 2), { flag: "wx", mode: 0o600 });
+              await writeFile(file, serializeReport(report), { flag: "wx", mode: 0o600 });
               // The history list reads this instead of parsing every report. Losing
               // it only costs a slower listing, so it must never fail the review.
               await writeFile(

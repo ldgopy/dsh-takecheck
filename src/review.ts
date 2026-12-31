@@ -82,7 +82,10 @@ async function inspectClip(clip: Clip, opts: Options, signal: AbortSignal, ctx: 
   const info = cached?.info ?? (await probe(file, signal));
   const drama = clip.drama ? readDrama(clip.drama, info.duration) : undefined;
   const script = opts.script?.trim() || drama?.script;
-  const subs = srt !== undefined ? parseSrt(srt) : drama?.captions.length ? drama.captions : undefined;
+  // Subtitle and caption readers skip unusable cues rather than failing, so the
+  // skipped count has to reach the reviewer or the gaps look like real findings.
+  const notices = [...(drama?.notices ?? [])];
+  const subs = srt !== undefined ? parseSrt(srt, notices) : drama?.captions.length ? drama.captions : undefined;
   // A drama export without captions.ass still carries its lines in plan.json, so
   // it follows the same default as any other script and never skips the dialogue.
   const listen = opts.speech ?? (!!script && !subs && !opts.ocr);
@@ -178,6 +181,7 @@ async function inspectClip(clip: Clip, opts: Options, signal: AbortSignal, ctx: 
     issues,
     vision,
     drama,
+    notices,
     retakes: undefined as { mode: string; text: string; model?: string } | undefined,
     transcript: transcript?.map(({ start, end, text }) => ({ start, end, text })),
     subtitles: subs,

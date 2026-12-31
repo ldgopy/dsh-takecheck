@@ -29,28 +29,71 @@ const exportSchema = z.object({
     .max(2000),
 });
 export type Cut = { shot: string; start: number; end: number; sourceStart: number; dialogue: string[] };
-export type Drama = { cuts: Cut[]; script: string; captions: Segment[] };
+export type Drama = { cuts: Cut[]; script: string; captions: Segment[]; notices: string[] };
 function assTime(value: string) {
-  const parts = value.trim().match(/^(\d+):([0-5]\d):([0-5]\d)\.(\d{2})$/);
-  if (!parts) throw Error("captions.ass 对白时间格式有误");
-  return round(+parts[1] * 3600 + +parts[2] * 60 + +parts[3] + +parts[4] / 100);
+  // ASS writes centiseconds, but exporters also emit one or three fractional
+  // digits, so scale by the digit count instead of rejecting the whole line.
+  const parts = value.trim().match(/^(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/);
+  if (!parts || +parts[2] >= 60 || +parts[3] >= 60) return NaN;
+  return round(+parts[1] * 3600 + +parts[2] * 60 + +parts[3] + +parts[4] / 10 ** parts[4].length);
 }
-export function parseCaptions(ass: string): Segment[] {
+export function parseCaptions(ass: string, notices: string[] = []): Segment[] {
   const rows: Segment[] = [];
+  // Standard [Events] column order. A [V4+ Styles] Format line names none of
+  // these four, so only an [Events] one is ever adopted.
+  let at = { start: 1, end: 2, style: 3, text: 9 };
+  let skipped = 0;
+  const other = new Set<string>();
   for (const line of ass.split(/\r?\n/)) {
-    if (!line.startsWith("Dialogue:")) continue;
-    const fields = line.split(",");
-    if (!/^(speech|echo)$/i.test(fields[3]?.trim())) continue;
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+    const key = line.slice(0, colon).trim().toLowerCase();
+    if (key === "format") {
+      const names = line
+        .slice(colon + 1)
+        .split(",")
+        .map((s) => s.trim().toLowerCase());
+      const start = names.indexOf("start"),
+        end = names.indexOf("end"),
+        style = names.indexOf("style"),
+        text = names.indexOf("text");
+      if (start >= 0 && end >= 0 && style >= 0 && text >= 0) at = { start, end, style, text };
+      continue;
+    }
+    if (key !== "dialogue") continue;
+    // Splitting after the colon keeps field indexes aligned with the Format names.
+    const fields = line.slice(colon + 1).split(",");
+    const style = fields[at.style]?.trim() ?? "";
+    if (!/^(speech|echo)$/i.test(style)) {
+      if (style) other.add(style);
+      continue;
+    }
     const text = fields
-      .slice(9)
+      .slice(at.text)
       .join(",")
       .replace(/\{[^}]*\}/g, "")
       .replace(/\\[Nnh]/g, "")
       .trim();
-    const start = assTime(fields[1]),
-      end = assTime(fields[2]);
-    if (text && end > start) rows.push({ text, start, end });
+    const start = assTime(fields[at.start] ?? ""),
+      end = assTime(fields[at.end] ?? "");
+    if (!text || !(end > start)) {
+      skipped++;
+      continue;
+    }
+    rows.push({ text, start, end });
   }
+  // A style the reader does not treat as dialogue silently drops lines, so name
+  // it: an export that labels speech differently would otherwise look captionless.
+  // The list is capped because the style names come from the file, not from us.
+  const names = [...other];
+  if (names.length)
+    notices.push(
+      "captions.ass 中未按对白处理的样式：" +
+        names.slice(0, 5).join("、") +
+        (names.length > 5 ? " 等 " + names.length + " 种" : "") +
+        "。",
+    );
+  if (skipped) notices.push("已跳过 " + skipped + " 行文本为空或时间有误的 captions.ass 对白。");
   return rows.sort((a, b) => a.start - b.start);
 }
 export function readDrama(raw: Sidecars, duration: number): Drama {
@@ -84,7 +127,9 @@ export function readDrama(raw: Sidecars, duration: number): Drama {
       dialogue: shot.dialogue,
     });
   }
-  return { cuts, script: script.join("\n"), captions: parseCaptions(captions ?? "") };
+  const notices: string[] = [];
+  const rows = parseCaptions(captions ?? "", notices);
+  return { cuts, script: script.join("\n"), captions: rows, notices };
 }
 export function mapShot(issue: Issue, drama?: Drama) {
   const cut = drama?.cuts.find((s) => s.start <= issue.start && s.end > issue.start);

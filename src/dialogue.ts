@@ -36,16 +36,20 @@ export type Issue = {
   priority: "high" | "review";
 };
 
-export function parseSrt(input: string): Segment[] {
+// A cue that carries no timing, no text or a reversed range is a defect in that
+// cue, not in the file. Skipping it and reporting the count keeps the rest of
+// the subtitle usable instead of failing a whole export over one stray block.
+export function parseSrt(input: string, notices: string[] = []): Segment[] {
   const lines = input
     .replace(/^\uFEFF/, "")
     .replace(/\r\n?/g, "\n")
     .trim()
     .split(/\n[ \t]*\n+/);
   const cues: Segment[] = [];
+  let skipped = 0;
   function clock(value: string) {
     const [h, m, s] = value.replace(",", ".").split(":").map(Number);
-    if (m >= 60 || s >= 60) throw Error("SRT 的分秒范围不正确");
+    if (m >= 60 || s >= 60) return NaN;
     return round(h * 3600 + m * 60 + s);
   }
   // Exported subtitles drop the fraction, use single-digit fields or carry four
@@ -60,12 +64,17 @@ export function parseSrt(input: string): Segment[] {
       .join(" ")
       .replace(/<\/?(?:i|u|b|font)(?: [^>]*)?>/gi, "")
       .trim();
-    if (!match || !text) throw Error("SRT 第 " + (cues.length + 1) + " 段格式有误，请使用 UTF-8 字幕");
-    const start = clock(match[1]),
-      end = clock(match[2]);
-    if (end <= start || start < (cues.at(-1)?.start ?? 0)) throw Error("SRT 时间顺序有误");
+    const start = match ? clock(match[1]) : NaN,
+      end = match ? clock(match[2]) : NaN;
+    // NaN covers a missing timing line and an out-of-range clock alike.
+    if (!text || !(end > start) || start < (cues.at(-1)?.start ?? 0)) {
+      skipped++;
+      continue;
+    }
     cues.push({ start, end, text });
   }
+  if (!cues.length) throw Error("SRT 没有可用的字幕段，请使用 UTF-8 字幕");
+  if (skipped) notices.push("已跳过 " + skipped + " 段缺少时间码、文本为空或时间有误的字幕。");
   return cues;
 }
 

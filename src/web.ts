@@ -31,7 +31,9 @@ const upload = z.strictObject({
 const maxBytes = 512 * 1024 * 1024;
 // Saved reports are named by randomUUID, so a strict pattern replaces path checks.
 export const reportName = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/;
-const reportBytes = 8 * 1024 * 1024;
+// The writer enforces this same cap, so anything on disk stays listable and
+// downloadable. Raising it here alone would only move the silent failure.
+export const reportBytes = 8 * 1024 * 1024;
 type Summary = { name: string; duration: number; issues: number };
 // A report holds the full script and transcript, so the history list reads the
 // small summary written beside it. Reports saved before summaries existed fall

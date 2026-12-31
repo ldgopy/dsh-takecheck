@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseSrt, differences } from "../lib/dialogue.js";
-import { events } from "../lib/media.js";
+import { events, pcmBytes } from "../lib/media.js";
 import { compare, demo, best, inspect } from "../lib/review.js";
-import { workbench } from "../lib/web.js";
+import { workbench, reportBytes } from "../lib/web.js";
+import { serializeReport } from "../lib/index.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
@@ -86,6 +87,92 @@ test("subtitles tolerate BOM, line breaks and variable segmentation", () => {
     { start: 1.123, end: 2.5, text: "你好" },
   ]);
   for (const s of ["", "bogus", "00:00:02,000 --> 00:00:01,000\n反向"]) assert.throws(() => parseSrt(s));
+});
+test("one unusable cue is skipped and reported instead of failing the whole file", () => {
+  const notices = [];
+  const cues = parseSrt(
+    [
+      "1",
+      "00:00:01,000 --> 00:00:02,000",
+      "你好",
+      "",
+      "2",
+      "00:00:05,000 --> 00:00:04,000",
+      "反向",
+      "",
+      "3",
+      "00:00:06,000 --> 00:00:07,000",
+      "",
+      "",
+      "4",
+      "00:00:99,000 --> 00:01:00,000",
+      "分秒越界",
+      "",
+      "5",
+      "00:00:08,000 --> 00:00:09,000",
+      "再见",
+    ].join("\n"),
+    notices,
+  );
+  // The reversed, textless and out-of-range cues go; the usable ones survive.
+  assert.deepEqual(
+    cues.map((c) => c.text),
+    ["你好", "再见"],
+  );
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /3 段/);
+  // A later cue may not start before an earlier one, so it is dropped too.
+  const ordered = parseSrt("1\n00:00:05,000 --> 00:00:06,000\n晚\n\n2\n00:00:01,000 --> 00:00:02,000\n早");
+  assert.deepEqual(
+    ordered.map((c) => c.text),
+    ["晚"],
+  );
+  // Nothing usable at all is still an error rather than an empty comparison.
+  assert.throws(
+    () => parseSrt("1\n00:00:05,000 --> 00:00:04,000\n反向\n\n2\n00:00:03,000 --> 00:00:02,000\n也反向"),
+    /可用/,
+  );
+});
+test("the PCM cap leaves headroom above the longest clip the probe accepts", () => {
+  // 600 s of 16 kHz mono float32 is exactly 38,400,000 bytes. Decoder frame
+  // padding adds samples, so a cap set to that figure rejects a legal input.
+  assert.ok(pcmBytes > 600 * 16000 * 4, "pcm cap must exceed the 600 s payload");
+});
+test("a saved report never exceeds the cap the history routes enforce", () => {
+  const take = (extra) => ({
+    name: "take.mp4",
+    duration: 8,
+    checks: ["video"],
+    issues: [],
+    notices: [],
+    vision: undefined,
+    drama: undefined,
+    transcript: undefined,
+    subtitles: undefined,
+    ...extra,
+  });
+  const report = (takes) => ({ version: "0.2.2", script: undefined, takes, preferred: null });
+  const small = report([take({ notices: [] })]);
+  // A report under the cap is written verbatim, notices and evidence intact.
+  assert.equal(serializeReport(small), JSON.stringify(small));
+  // Per-frame scores and per-cut dialogue are the re-derivable bulk.
+  const bulky = take({
+    vision: {
+      scores: Array.from({ length: 200000 }, (_, i) => ({ at: i, person: 0.5, product: 0.5 })),
+      notices: [],
+    },
+    drama: { cuts: [{ shot: "s1", start: 0, end: 1, sourceStart: 0, dialogue: ["台词".repeat(50000)] }] },
+  });
+  const written = serializeReport(report([bulky]));
+  assert.ok(Buffer.byteLength(written) <= reportBytes, "trimmed report must fit the history cap");
+  const parsed = JSON.parse(written);
+  assert.equal(parsed.takes[0].vision.scores.length, 0);
+  assert.equal(parsed.takes[0].drama.cuts[0].dialogue, undefined);
+  assert.ok(parsed.takes[0].notices.some((n) => /省略/.test(n)), "trimming must be reported");
+  // A report that cannot fit even after trimming fails loudly instead of being
+  // saved and then silently unreachable from the history list.
+  const huge = take({ issues: [{ retake: "补拍".repeat(4000000) }] });
+  assert.throws(() => serializeReport(report([huge])), /字节/);
 });
 test("word offsets survive number normalization", () => {
   const result = differences("共9.9元", [{ ...cue("共九十九元"), times: [1, 1.3, 1.7, 1.9, 2] }], "speech");

@@ -191,6 +191,11 @@ export async function scan(file: string, info: MediaInfo, signal: AbortSignal, w
   );
   return events(log, info);
 }
+// 600 s of 16 kHz mono float32 is exactly 38,400,000 bytes, so a cap set to that
+// figure rejects the longest input the probe allows as soon as decoder frame
+// padding adds a few samples. The headroom keeps the cap for real overruns.
+export const pcmBytes = 40 * 1024 * 1024;
+export const pcmTimeout = 300000;
 export function pcm(file: string, signal: AbortSignal) {
   return run(
     ffmpeg,
@@ -213,6 +218,7 @@ export function pcm(file: string, signal: AbortSignal) {
       "pipe:1",
     ],
     signal,
-    38400000,
+    pcmBytes,
+    pcmTimeout,
   );
 }

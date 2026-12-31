@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mapShot, readDrama } from "../lib/drama.js";
+import { mapShot, readDrama, parseCaptions } from "../lib/drama.js";
 import { generate, draft } from "../lib/retakes.js";
 import { matchOCR, validateVisual } from "../lib/vision.js";
 import { apply } from "../lib/index.js";
@@ -41,6 +41,41 @@ test("Short Drama · trimmed and repeated shots + title gap + ASS styles", () =>
     () => readDrama({ ...data, timeline: data.timeline.replace('"shot":"b"', '"shot":"x"') }, 7),
     /镜头/,
   );
+});
+test("captions.ass follows its own Format row and reports what it skipped", () => {
+  const notices = [];
+  const rows = parseCaptions(
+    [
+      "[V4+ Styles]",
+      // A styles Format row must not be mistaken for the events one.
+      "Format: Name, Fontname, Fontsize, BorderStyle, Alignment",
+      "Style: speech,Microsoft YaHei,42,1,2",
+      "[Events]",
+      // Column order differs from the ASS default, so indexes must come from here.
+      "Format: Layer, Style, Start, End, Text",
+      "Dialogue: 0,speech,0:00:01.0,0:00:03.50,你好,世界",
+      "Dialogue: 0,echo,0:00:04.000,0:00:05.25,再见",
+      "Dialogue: 0,title,0:00:06.00,0:00:07.00,第一集",
+      "Dialogue: 0,speech,0:00:0X.00,0:00:09.00,时间有误",
+      "Dialogue: 0,speech,0:00:08.00,0:00:08.00,零时长",
+    ].join("\n"),
+    notices,
+  );
+  // One and three fractional digits scale by digit count; a comma inside Text survives.
+  assert.deepEqual(rows, [
+    { text: "你好,世界", start: 1, end: 3.5 },
+    { text: "再见", start: 4, end: 5.25 },
+  ]);
+  assert.equal(notices.length, 2);
+  // A style the reader ignores would otherwise make an export look captionless.
+  assert.match(notices[0], /title/);
+  assert.match(notices[1], /2 行/);
+  // The default column order still applies when no Format row is present.
+  assert.deepEqual(parseCaptions("Dialogue: 1,0:00:01.00,0:00:02.00,speech,,0,0,0,,默认"), [
+    { text: "默认", start: 1, end: 2 },
+  ]);
+  // readDrama carries the notices through to the reviewer.
+  assert.match(readDrama(data, 7).notices[0], /title/);
 });
 test("OCR never interprets missing sample coverage as a spoken error", () => {
   const notices = [];

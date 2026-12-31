@@ -100,19 +100,32 @@ async function api(path, body, signal) {
   if (!res.ok) throw Error(data?.error || "审片失败");
   return data;
 }
+// crypto.subtle exists only in a secure context. A workbench reached over plain
+// HTTP on another host has none, and without a fallback every report fails to
+// load. Two 32-bit FNV-1a passes key the saved decisions well enough locally.
+async function fingerprint(text) {
+  if (globalThis.crypto?.subtle) {
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(hash), (x) => x.toString(16).padStart(2, "0")).join("");
+  }
+  let a = 0x811c9dc5,
+    b = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0") + text.length.toString(16);
+}
 async function load(data, isDemo = false, request = serial) {
   if (!data) return notify("还没有聊天审片记录，可导入视频或体验样片");
   const key = JSON.stringify([
     data.script,
     data.takes.map((t) => [t.name, t.duration, t.issues, t.fingerprint]),
   ]);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  const digest = await fingerprint(key);
   if (request !== serial) return;
-  storageKey =
-    "takecheck-" +
-    Array.from(new Uint8Array(digest))
-      .map((x) => x.toString(16).padStart(2, "0"))
-      .join("");
+  storageKey = "takecheck-" + digest;
   marks = {};
   try {
     marks = JSON.parse(localStorage.getItem(storageKey) || "{}") || {};
@@ -748,7 +761,11 @@ function seekTo(at) {
 function showEvidence(t) {
   const box = $("signals");
   box.replaceChildren();
-  box.hidden = !t.vision && !t.drama;
+  const notes = t.notices || [];
+  box.hidden = !t.vision && !t.drama && !notes.length;
+  // Skipped cues and unrecognised caption styles change what the diff can prove,
+  // so they belong beside the evidence rather than in the console.
+  for (const message of notes) box.append(node("p", message));
   if (t.drama) {
     const cuts = t.drama.cuts,
       nav = node("div", undefined, "minutes");

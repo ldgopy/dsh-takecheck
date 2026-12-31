@@ -3,7 +3,7 @@ import { availableParallelism } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { models } from "./models.ts";
-import { pcm, round } from "./media.ts";
+import { pcm, pcmTimeout, round } from "./media.ts";
 import type { Segment } from "./dialogue.ts";
 
 const { OfflineRecognizer, Vad } = createRequire(import.meta.url)("sherpa-onnx-node");
@@ -44,7 +44,7 @@ async function transcribe(file: string) {
   const sampleRate = 16000;
   const [rec, { data }] = await Promise.all([
     (recognizer ??= loadRecognizer()),
-    pcm(file, AbortSignal.timeout(120000)),
+    pcm(file, AbortSignal.timeout(pcmTimeout)),
   ]);
   const vad = new Vad(
     {
